@@ -553,6 +553,8 @@ cmd_speak() {
     fi
 
     if [ "$SUMMARY" = "on" ] && [ "${#text}" -ge "$MIN_CHARS_SUMMARY" ]; then
+        # The summary can take 5-35 s: say so instead of staying silent.
+        notify "Resumiendo" "$(num_fmt "${#text}") caracteres"
         kind="resumen"
         spoken=$(summarize "$text")
         if [ -z "${spoken//[[:space:]]/}" ]; then

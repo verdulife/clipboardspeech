@@ -533,13 +533,18 @@ Panel {
         onChanged: function(selected) { root.setVoice(selected) }
       }
 
+      // Separator: the token block is not part of the settings above it.
+      PanelSeparator {
+        width: parent.width
+      }
+
       // Token: a key button reveals the field; the value is shown as a password.
       Row {
         width: parent.width
         spacing: Style.space(8)
 
         Button {
-          text: "🔑"
+          iconText: "\uf084"   // Nerd Font key: monochrome, takes the panel colour
           onClicked: {
             root.tokenOpen = !root.tokenOpen
             root.tokenStatus = ""
@@ -587,6 +592,7 @@ Panel {
         color: Qt.darker(root.popupText, 1.5)
         font.family: Style.font.family
         font.pixelSize: Style.font.caption
+        linkColor: Commons.Color.accent
         text: "Voz de Speechify AI · "
             + "<a href=\"https://platform.speechify.ai\">crea tu cuenta y tu token aquí</a>"
         onLinkActivated: function(url) { Qt.openUrlExternally(url) }
