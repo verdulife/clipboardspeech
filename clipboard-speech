@@ -1,0 +1,698 @@
+#!/usr/bin/env bash
+# ClipboardSpeech — read the clipboard aloud through Speechify TTS.
+#
+#   clipboard-speech speak   speak the clipboard (restarts if already playing)
+#   clipboard-speech pause   toggle pause / resume
+#   clipboard-speech stop    cancel playback and free the audio device
+#   clipboard-speech usage   print credit, month spend and characters synthesized
+#   clipboard-speech state   JSON snapshot for the bar panel (settings, voices, quota)
+#   clipboard-speech set     change one setting: set {summary|speed|voice} <value>
+#
+# Audio is synthesized in streaming mode and played while it arrives, so speech
+# starts in well under a second. Configuration lives in ./config.sh
+# (see config.example.sh); a token in ./.env.local is loaded too.
+
+set -uo pipefail
+
+SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# ---------------------------------------------------------------- configuration
+ENV_FILE="$SELF_DIR/config.sh"
+LOCAL_ENV="$SELF_DIR/.env.local"
+
+# config.sh holds this project's settings; .env.local is honoured too, so a token
+# kept in a dotfile never has to be duplicated or pasted anywhere else.
+# shellcheck disable=SC1090
+for _f in "$ENV_FILE" "$LOCAL_ENV"; do
+    [ -f "$_f" ] && . "$_f" 2>/dev/null
+done
+
+TOKEN="${SPEECHIFY_TOKEN:-${SPEECHIFY_API_KEY:-${TOKEN:-}}}"
+
+# Last resort: .env.local holding nothing but the bare token on its own line.
+if [ -z "$TOKEN" ] && [ -f "$LOCAL_ENV" ]; then
+    _candidate=$(grep -vE '^[[:space:]]*(#|$)' "$LOCAL_ENV" 2>/dev/null | tail -n 1)
+    case "$_candidate" in
+        '' | *=*) ;;
+        *) TOKEN="$_candidate" ;;
+    esac
+fi
+
+SETTINGS_FILE="$SELF_DIR/settings.conf"
+# Choices made in the bar panel win over config.sh: sourced last, on purpose.
+# shellcheck disable=SC1090
+[ -f "$SETTINGS_FILE" ] && . "$SETTINGS_FILE" 2>/dev/null
+
+VOICE_ID="${VOICE_ID:-vega}"
+MPV_SPEED="${MPV_SPEED:-1}"                       # 0.5-2.0: player-side, never re-synthesised
+MODEL="${MODEL:-simba-3.0}"
+LANGUAGE="${LANGUAGE:-}"                       # empty = let Speechify use the voice locale
+SUMMARY="${SUMMARY:-off}"                      # on|off: condense long text before speaking
+NORMALIZE="${NORMALIZE:-on}"                   # on|off: collapse whitespace before billing
+MIN_CHARS_SUMMARY="${MIN_CHARS_SUMMARY:-400}"  # with SUMMARY=on, shorter text is spoken verbatim
+TEXT_NORMALIZATION="${TEXT_NORMALIZATION:-true}"
+OPENCODE_MODEL="${OPENCODE_MODEL:-opencode/deepseek-v4.1-flash-free}"
+SUMMARY_TIMEOUT="${SUMMARY_TIMEOUT:-25}"       # seconds; on timeout the text is read as is
+FALLBACK_CHARS="${FALLBACK_CHARS:-2500}"       # how much of the original to read when summarizing fails
+SUMMARY_PROMPT="${SUMMARY_PROMPT:-Resume el siguiente texto en el MISMO idioma, conservando cifras, nombres, fechas y conclusiones. Sin markdown ni vinetas. Longitud: 20-40% del original. Devuelve solo el resumen.}"
+API_URL="${API_URL:-https://api.speechify.ai/v1/audio/stream}"
+API_BASE="${API_BASE:-https://api.speechify.ai}"   # used by the usage subcommand
+MAX_CHARS="${MAX_CHARS:-19000}"                # Speechify stream limit is 20000 per request
+MAX_INPUT="${MAX_INPUT:-120000}"               # guard against absurd arg lengths
+MPV_CACHE="${MPV_CACHE:---cache=no}"            # no cache = lowest latency to first sound
+DRY_RUN="${DRY_RUN:-0}"                        # 1 = print what would be spoken, no network, no audio
+TIMING="${TIMING:-0}"                          # 1 = report how long synthesis took
+NOTIFY_ID="${NOTIFY_ID:-4711}"                  # stable id: each message replaces the previous bubble
+NOTIFY_ICON="${NOTIFY_ICON:-audio-volume-high}"
+NOTIFY_TIMEOUT="${NOTIFY_TIMEOUT:-4000}"        # ms the bubble stays on screen
+APP_NAME="${APP_NAME:-ClipboardSpeech}"         # display name; the folder keeps its own name
+BAR_CELLS="${BAR_CELLS:-8}"                     # progress bar width in cells
+BAR_FILLED="${BAR_FILLED:-●}"
+BAR_EMPTY="${BAR_EMPTY:-○}"
+BAR_GAP="${BAR_GAP:-1}"                         # spaces between cells, so they breathe
+NATIVE_PROGRESS="${NATIVE_PROGRESS:-0}"         # 1 = also send the int:value hint (non-standard)
+
+# Characters included per month by the plan, used only to draw the percentage.
+# Free tier: 500.000 with simba-3.0/3.2, 333.000 with simba-3.5. Set 0 to hide it.
+case "$MODEL" in
+    simba-3.5) _default_quota=333000 ;;
+    *) _default_quota=500000 ;;
+esac
+FREE_QUOTA_CHARS="${FREE_QUOTA_CHARS:-$_default_quota}"
+
+RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}/clipboard-speech"
+CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/clipboard-speech"
+SOCK="$RUNTIME_DIR/mpv.sock"
+SCRIPT_PID="$RUNTIME_DIR/script.pid"
+PART_FILE="$RUNTIME_DIR/partial.mp3"
+AUDIO_FILE="$CACHE_DIR/last.mp3"    # single slot: only the most recent audio survives
+KEY_FILE="$CACHE_DIR/last.key"      # hash of what that audio says, never the text itself
+USAGE_STATE="$CACHE_DIR/usage.state" # "YYYY-MM chars": last known month consumption
+
+mkdir -p "$RUNTIME_DIR" "$CACHE_DIR" 2>/dev/null
+chmod 700 "$CACHE_DIR" 2>/dev/null
+# One slot only: sweep anything left by older runs or other versions.
+find "$CACHE_DIR" -maxdepth 1 -type f ! -name 'last.mp3' ! -name 'last.key' \
+    ! -name 'usage.state' ! -name 'voices.json' -delete 2>/dev/null
+
+# ---------------------------------------------------------------- helpers
+notify() {
+    # notify <body>  or  notify <title> <body>. One bubble per app: replaces_id makes
+    # every message replace the previous one, so a burst of presses never stacks.
+    local title="$APP_NAME" body="" hint=()
+    if [ "$#" -ge 2 ]; then
+        title="$1"
+        body="$2"
+    else
+        body="$1"
+    fi
+    # int:value is not part of the freedesktop spec: only shells that implement it
+    # draw a native bar, so it is opt-in and the character bar stays the default.
+    [ "$NATIVE_PROGRESS" = "1" ] && [ -n "${NOTIFY_PROGRESS:-}" ] &&
+        hint=(-h "int:value:$NOTIFY_PROGRESS")
+    if command -v notify-send >/dev/null 2>&1; then
+        notify-send -a "$APP_NAME" -i "$NOTIFY_ICON" -r "$NOTIFY_ID" \
+            -u normal -t "$NOTIFY_TIMEOUT" "${hint[@]}" "$title" "$body" >/dev/null 2>&1
+    fi
+    # Terminal copy on one line, so running it by hand stays readable.
+    printf '%s: %s\n' "$title" "${body//$'\n'/ · }" >&2
+}
+
+num_fmt() {
+    # 24441 -> 24.441
+    awk -v n="${1:-0}" 'BEGIN{ s = sprintf("%d", n); o = ""
+        while (length(s) > 3) { o = "." substr(s, length(s)-2) o; s = substr(s, 1, length(s)-3) }
+        printf "%s%s\n", s, o }'
+}
+
+quota_bar() {
+    # quota_bar <used> <pending> <cap> -> "● ○ ○ ○ ○ ○ ○ ○ 4,9%"
+    awk -v u="${1:-0}" -v p="${2:-0}" -v c="${3:-0}" -v cells="$BAR_CELLS" \
+        -v f="$BAR_FILLED" -v e="$BAR_EMPTY" -v gap="$(printf '%*s' "$BAR_GAP" '')" 'BEGIN{
+        if (c <= 0) { print ""; exit }
+        t = u + p
+        pct = (t / c) * 100
+        if (pct > 100) pct = 100
+        n = int(pct / 100 * cells + 0.5)
+        if (pct > 0 && n < 1) n = 1      # any usage shows one cell
+        bar = ""
+        for (i = 0; i < cells; i++) bar = bar (i > 0 ? gap : "") (i < n ? f : e)
+        s = sprintf("%.1f", pct); gsub(/\./, ",", s); sub(/,0$/, "", s)
+        printf "%s %s%%\n", bar, s
+    }'
+}
+
+quota_line() {
+    # quota_line <used> <pending> <cap> -> "● ○ ○ ○ ○ ○ ○ ○ 4,9% ▸ 24.541/500.000"
+    local bar total
+    bar=$(quota_bar "${1:-0}" "${2:-0}" "${3:-0}")
+    [ -n "$bar" ] || return 0
+    total=$(( ${1:-0} + ${2:-0} ))
+    printf '%s ▸ %s/%s' "$bar" "$(num_fmt "$total")" "$(num_fmt "${3:-0}")"
+}
+
+quota_pending() {
+    # Same shape while the meter has not answered yet.
+    awk -v cells="$BAR_CELLS" -v e="$BAR_EMPTY" -v gap="$(printf '%*s' "$BAR_GAP" '')" 'BEGIN{
+        bar = ""
+        for (i = 0; i < cells; i++) bar = bar (i > 0 ? gap : "") e
+        printf "%s …\n", bar
+    }'
+}
+
+ipc() {
+    # Send one mpv IPC command; silent no-op when nothing is playing.
+    [ -S "$SOCK" ] || return 1
+    printf '%s\n' "$1" | socat - "UNIX-CONNECT:$SOCK" >/dev/null 2>&1
+}
+
+stop_playback() {
+    # Kill a previous run (this also takes its curl and mpv children with it).
+    if [ -f "$SCRIPT_PID" ]; then
+        local old
+        old=$(cat "$SCRIPT_PID" 2>/dev/null)
+        if [ -n "$old" ] && [ "$old" != "$$" ] && kill -0 "$old" 2>/dev/null; then
+            kill -TERM "$old" 2>/dev/null
+            for _ in 1 2 3 4 5 6 7 8 9 10; do
+                kill -0 "$old" 2>/dev/null || break
+                sleep 0.1
+            done
+            kill -KILL "$old" 2>/dev/null
+        fi
+    fi
+    ipc '{"command":["quit"]}'
+    pkill -f -- "--input-ipc-server=$SOCK" 2>/dev/null
+    rm -f "$SOCK" "$SCRIPT_PID" "$PART_FILE"
+}
+
+cleanup() {
+    # Only tear down state this instance owns.
+    if [ -f "$SCRIPT_PID" ] && [ "$(cat "$SCRIPT_PID" 2>/dev/null)" = "$$" ]; then
+        rm -f "$SOCK" "$SCRIPT_PID" "$PART_FILE"
+    fi
+}
+trap cleanup EXIT
+
+# ---------------------------------------------------------------- monthly quota
+usage_state_read() {
+    # Characters this script saw billed for the current UTC month, if known.
+    [ -f "$USAGE_STATE" ] || return 1
+    local month used
+    read -r month used <"$USAGE_STATE" 2>/dev/null || return 1
+    [ "$month" = "$(date -u +%Y-%m)" ] || return 1
+    case "$used" in ''|*[!0-9]*) return 1 ;; esac
+    printf '%s' "$used"
+}
+
+usage_state_write() {
+    local tmp="$USAGE_STATE.$$"
+    printf '%s %s\n' "$(date -u +%Y-%m)" "${1%%.*}" >"$tmp" 2>/dev/null && mv -f "$tmp" "$USAGE_STATE"
+}
+
+usage_chars_month() {
+    # TTS characters billed this calendar month, straight from the meter.
+    local body
+    body=$(curl -sS -m 8 --fail -H "Authorization: Bearer $TOKEN" \
+        "$API_BASE/v1/workspaces/current/usage?group_by=model" 2>/dev/null) || return 1
+    jq -r '[.groups[] | select(.product == "tts") | .quantity] | add // 0 | floor' <<<"$body" 2>/dev/null
+}
+
+refresh_usage_bg() {
+    # Runs off the audio path and stays silent: it only keeps usage.state fresh for
+    # the bar panel. Never delays the first byte.
+    local used known
+    used=$(usage_chars_month) || return 0
+    case "$used" in ''|*[!0-9]*) return 0 ;; esac
+    known=$(usage_state_read) || known=0
+    # Metering trails live traffic by up to a minute, and usage never falls inside
+    # a calendar month: keep the larger figure so the bubble never jumps backwards.
+    if [ "$used" -lt "$known" ] 2>/dev/null; then
+        used="$known"
+    fi
+    usage_state_write "$used"
+}
+
+# ---------------------------------------------------------------- panel bridge
+# The bar panel never touches files or the network: it asks these three commands.
+voices_json() {
+    # voices_json [locale] -> [{"id","name","locale"}] cached for a day.
+    # The catalogue has ~1100 voices and every one supports all three models, so the
+    # only useful axis is the language; it also paginates, so cursors are walked.
+    local alias="${1:-}" f="$CACHE_DIR/voices.json" filt body cursor page pages
+    filt='[ .voices[]
+            | select(($model == "") or any(.models[]?; .name == $model))
+            | select(($locale == "")
+                     or (($locale | contains("-")) and (.locale == $locale))
+                     or (($locale | contains("-") | not) and (.locale | startswith($locale + "-"))))
+            | {id: .id, name: (.display_name // .id), locale: (.locale // "")} ]
+          | sort_by(.locale, .name)'
+    if [ -s "$f" ] && [ $(( $(date +%s) - $(stat -c %Y "$f" 2>/dev/null || echo 0) )) -lt 86400 ]; then
+        jq -c --arg model "$MODEL" --arg locale "$alias" "$filt" "$f" 2>/dev/null && return 0
+    fi
+    if [ -n "$TOKEN" ]; then
+        page="$CACHE_DIR/voices.pages"
+        : >"$page"
+        cursor=""
+        pages=0
+        while [ "$pages" -lt 20 ]; do
+            # The cursor is opaque and may contain characters that break a raw URL,
+            # so both parameters go through --data-urlencode.
+            body=$(curl -sS -m 20 --fail -G \
+                --data-urlencode "limit=200" ${cursor:+--data-urlencode "cursor=$cursor"} \
+                -H "Authorization: Bearer $TOKEN" "$API_BASE/v1/voices" 2>/dev/null) || break
+            jq -e '.voices' >/dev/null 2>&1 <<<"$body" || break
+            printf '%s\n' "$body" >>"$page"
+            pages=$((pages + 1))
+            [ "$(jq -r '.has_more // false' <<<"$body")" = "true" ] || break
+            cursor=$(jq -r '.next_cursor // empty' <<<"$body")
+            [ -n "$cursor" ] || break
+        done
+        [ "$DEBUG" = "1" ] && printf 'voices: %s paginas, %s voces\n' "$pages" \
+            "$(jq -s '[.[].voices[]] | length' "$page" 2>/dev/null)" >&2
+        if [ -s "$page" ]; then
+            jq -s '{voices: [.[].voices[]]}' "$page" >"$f.$$" 2>/dev/null && mv -f "$f.$$" "$f"
+        fi
+        rm -f "$page"
+    fi
+    [ -s "$f" ] && jq -c --arg model "$MODEL" --arg locale "$alias" "$filt" "$f" 2>/dev/null || echo '[]'
+}
+
+voices_locale_of() {
+    # Locale of a given voice id, so the panel opens on a short, relevant list.
+    local f="$CACHE_DIR/voices.json"
+    [ -s "$f" ] || voices_json >/dev/null 2>&1
+    [ -s "$f" ] && jq -r --arg id "${1:-}" '[.voices[] | select(.id == $id) | .locale] | first // ""' "$f" 2>/dev/null
+}
+
+voices_locales() {
+    # Languages present in the catalogue, for the panel's language picker.
+    local f="$CACHE_DIR/voices.json"
+    [ -s "$f" ] || voices_json >/dev/null 2>&1
+    [ -s "$f" ] && jq -c --arg model "$MODEL" '
+        [ .voices[]
+          | select(($model == "") or any(.models[]?; .name == $model))
+          | .locale ] | map(select(. != "") | split("-")[0]) | unique
+    ' "$f" 2>/dev/null || echo '[]'
+}
+
+settings_write() {
+    # settings_write VAR value — rewrites one key, keeps the rest of the file.
+    local key="$1" value="$2" tmp="$SETTINGS_FILE.$$"
+    [ -f "$SETTINGS_FILE" ] || : >"$SETTINGS_FILE"
+    awk -v k="$key" -v v="$value" '
+        index($0, k "=") == 1 { print k "=" v; found = 1; next }
+        { print }
+        END { if (!found) print k "=" v }
+    ' "$SETTINGS_FILE" >"$tmp" && mv -f "$tmp" "$SETTINGS_FILE"
+}
+
+cmd_set() {
+    local key="${1:-}" value="${2:-}" var
+    if [ -z "$key" ] || [ -z "$value" ]; then
+        printf 'Uso: %s set {summary|speed|voice} <valor>\n' "${0##*/}" >&2
+        return 2
+    fi
+    case "$key" in
+        summary)
+            case "$value" in on | off) var=SUMMARY ;; *) notify "summary debe ser on u off"; return 1 ;; esac
+            ;;
+        speed)
+            awk -v v="$value" 'BEGIN{ exit !(v >= 0.5 && v <= 2.0) }' ||
+                { notify "La velocidad va de 0,5 a 2,0"; return 1; }
+            var=MPV_SPEED
+            ;;
+        voice)
+            # jq -e, not grep -q: with pipefail, grep -q closing the pipe early gives
+            # jq a SIGPIPE (141) and the whole pipeline reports failure even on a match.
+            voices_json | jq -e --arg v "$value" 'any(.[]; .id == $v)' >/dev/null 2>&1 ||
+                { notify "Voz desconocida: $value"; return 1; }
+            var=VOICE_ID
+            ;;
+        *)
+            notify "Ajuste desconocido: $key"
+            return 1
+            ;;
+    esac
+    settings_write "$var" "$value" || { notify "No se pudo guardar $key"; return 1; }
+    printf '%s=%s\n' "$var" "$value"
+}
+
+cmd_set_token() {
+    # The token arrives on stdin: never in argv, so it cannot show up in `ps`.
+    # It is validated against the API before saving, because a wrong token would
+    # leave the whole tool mute with no obvious cause.
+    local tok tmp
+    IFS= read -r tok || true
+    tok="${tok%$'\r'}"
+    tok="${tok#"${tok%%[![:space:]]*}"}"
+    tok="${tok%"${tok##*[![:space:]]}"}"
+    if [ -z "$tok" ]; then
+        printf 'Token vacio\n' >&2
+        return 1
+    fi
+    if ! curl -sS -m 10 --fail -o /dev/null -H "Authorization: Bearer $tok" \
+        "$API_BASE/v1/voices?limit=1" 2>/dev/null; then
+        printf 'El token no es valido\n' >&2
+        return 1
+    fi
+    tmp="$LOCAL_ENV.$$"
+    {
+        grep -v '^SPEECHIFY_TOKEN=' "$LOCAL_ENV" 2>/dev/null
+        printf 'SPEECHIFY_TOKEN=%s\n' "$tok"
+    } >"$tmp" || return 1
+    chmod 600 "$tmp" && mv -f "$tmp" "$LOCAL_ENV" || return 1
+    printf 'Token guardado en %s (permisos 600)\n' "${LOCAL_ENV##*/}"
+}
+
+cmd_state() {
+    # One JSON snapshot with everything the panel draws.
+    local playing=false voices used cap
+    if [ -f "$SCRIPT_PID" ] && kill -0 "$(cat "$SCRIPT_PID" 2>/dev/null)" 2>/dev/null; then
+        playing=true
+    fi
+    # Effective language: the configured one, or the current voice's language.
+    # Reported so the panel's language picker opens on it instead of blank.
+    local lang="${LANGUAGE%%-*}"
+    [ -n "$lang" ] || lang=$(voices_locale_of "$VOICE_ID" | cut -d- -f1)
+    voices=$(voices_json "$lang" 2>/dev/null)
+    [ "$voices" = "[]" ] && voices=$(voices_json "")
+    used=$(usage_state_read) || used=0
+    cap="${FREE_QUOTA_CHARS:-0}"
+
+    jq -n --argjson playing "$playing" \
+        --arg summary "$SUMMARY" --arg voice "$VOICE_ID" \
+        --arg model "$MODEL" --arg language "$LANGUAGE" --arg lang "$lang" --arg speed "$MPV_SPEED" \
+        --argjson used "${used:-0}" --argjson cap "${cap:-0}" \
+        --argjson voices "$voices" --argjson locales "$(voices_locales)" \
+        '{ok: true,
+          playing: $playing,
+          settings: {summary: ($summary == "on"), speed: ($speed | tonumber? // 1),
+                     voice: $voice, model: $model, language: $language, languageEffective: $lang},
+          quota: {used: $used, cap: $cap},
+          locales: $locales,
+          voices: $voices}'
+}
+
+# ---------------------------------------------------------------- text hygiene
+normalize_text() {
+    # Same words, fewer billable characters. Text copied from a chat or an agent
+    # arrives hard-wrapped, indented and peppered with zero-width marks that
+    # Speechify charges for but nobody hears.
+    printf '%s' "$1" \
+        | sed -e 's/\r//g' \
+              -e 's/[\xE2\x80\x8B-\xE2\x80\x8D]//g' \
+              -e 's/\xC2\xAD//g' \
+              -e 's/\xEF\xBB\xBF//g' \
+        | awk 'BEGIN { RS = ""; ORS = "\n" }
+               { gsub(/[ \t]+/, " "); gsub(/\n/, " "); sub(/^ +/, ""); sub(/ +$/, ""); print }'
+}
+
+# ---------------------------------------------------------------- summarization
+summarize() {
+    local text="$1" out=""
+
+    if command -v opencode >/dev/null 2>&1; then
+        out=$(timeout "$SUMMARY_TIMEOUT" opencode run -m "$OPENCODE_MODEL" "$SUMMARY_PROMPT
+
+TEXTO:
+$text" 2>/dev/null)
+    fi
+
+    if [ -z "${out//[[:space:]]/}" ] && command -v codex >/dev/null 2>&1; then
+        local tmp
+        tmp=$(mktemp "$RUNTIME_DIR/codex.XXXXXX")
+        timeout "$SUMMARY_TIMEOUT" codex exec --skip-git-repo-check -o "$tmp" \
+            "$SUMMARY_PROMPT
+
+TEXTO:
+$text" >/dev/null 2>&1
+        out=$(cat "$tmp" 2>/dev/null)
+        rm -f "$tmp"
+    fi
+
+    # Strip ANSI escapes and the CLI's own banner lines; keep only the summary.
+    printf '%s' "$out" \
+        | sed -E 's/\x1b\[[0-9;]*[a-zA-Z]//g' \
+        | grep -v '^>' \
+        | sed '/^[[:space:]]*$/d'
+}
+
+# ---------------------------------------------------------------- TTS streaming
+emit_chunks() {
+    # Write the synthesized audio to stdout as it arrives, so the player can start
+    # before synthesis ends. Long input is split into sequential requests.
+    local text="$1" chunk rest part err rc
+
+    err="$RUNTIME_DIR/curl.err"
+
+    while [ -n "$text" ]; do
+        if [ "${#text}" -gt "$MAX_CHARS" ]; then
+            chunk="${text:0:$MAX_CHARS}"
+            rest="${text:$MAX_CHARS}"
+            # Do not cut mid-word: hand the trailing token to the next request.
+            if [[ "$chunk" == *" "* ]]; then
+                rest="${chunk##* }${rest}"
+                chunk="${chunk% *}"
+            fi
+        else
+            chunk="$text"
+            rest=""
+        fi
+        text="$rest"
+
+        part=$(jq -n \
+            --arg input "$chunk" \
+            --arg voice "$VOICE_ID" \
+            --arg model "$MODEL" \
+            --arg lang "$LANGUAGE" \
+            --argjson norm "$TEXT_NORMALIZATION" \
+            '{input: $input, voice_id: $voice, model: $model, options: {text_normalization: $norm}}
+             + (if $lang == "" then {} else {language: $lang} end)')
+
+        # --no-buffer is what makes the pipe progressive: without it curl would
+        # hold the audio back until the response completed.
+        curl -sS --fail --no-buffer \
+            -X POST "$API_URL" \
+            -H "Authorization: Bearer $TOKEN" \
+            -H "Content-Type: application/json" \
+            -H "Accept: audio/mpeg" \
+            --data-binary "$part" \
+            -o - 2>"$err"
+        rc=$?
+        if [ "$rc" -ne 0 ]; then
+            [ "$rc" -eq 23 ] && return 0   # player closed the pipe: not an error
+            notify "Speechify fallo (curl $rc): $(tail -c 300 "$err" 2>/dev/null | tr '\n' ' ')"
+            return 1
+        fi
+        rm -f "$err"
+    done
+    return 0
+}
+
+play_streaming() {
+    # curl -> tee (fills the single slot) -> mpv reading stdin. Everything runs in
+    # one pipeline so audio starts with the first byte and pause/stop stay
+    # available through the IPC socket.
+    local spoken="$1" audio_file="$2" part="$3" key_file="$4" key_value="$5"
+    local statuses emit_rc mpv_rc t0 t1
+
+    rm -f "$part"
+    t0=$(date +%s%3N)
+    emit_chunks "$spoken" | tee "$part" | \
+        mpv --no-video --no-terminal --really-quiet $MPV_CACHE --speed="$MPV_SPEED" \
+            --input-ipc-server="$SOCK" -- - >/dev/null 2>&1
+    statuses=("${PIPESTATUS[@]}")
+    t1=$(date +%s%3N)
+
+    emit_rc="${statuses[0]:-1}"
+    mpv_rc="${statuses[2]:-1}"
+
+    if [ "$TIMING" = "1" ]; then
+        printf 'sintesis: %s chars, %s ms de pared (mpv salida %s)\n' \
+            "${#spoken}" "$(( t1 - t0 ))" "$mpv_rc" >&2
+    fi
+
+    if [ "$emit_rc" -eq 0 ] && [ -s "$part" ]; then
+        # Replace the previous slot only once the new audio is complete, so a
+        # failed synthesis never destroys the audio you could already replay.
+        mv -f "$part" "$audio_file"
+        printf '%s' "$key_value" >"$key_file"
+    else
+        rm -f "$part"
+    fi
+    return "$emit_rc"
+}
+
+# ---------------------------------------------------------------- commands
+cmd_speak() {
+    stop_playback
+
+    local text spoken hash kind="audio"
+
+    text=$(wl-paste --no-newline 2>/dev/null)
+    text="${text#"${text%%[![:space:]]*}"}"   # ltrim
+    text="${text%"${text##*[![:space:]]}"}"   # rtrim
+
+    if [ -z "$text" ]; then
+        notify "El portapapeles esta vacio."
+        return 1
+    fi
+
+    if [ "${NORMALIZE:-on}" = "on" ]; then
+        local before=${#text}
+        text=$(normalize_text "$text")
+        if [ "${DEBUG:-0}" = "1" ] && [ "$before" -gt "${#text}" ]; then
+            printf 'normalizado: %s -> %s caracteres (%s ahorrados)\n' \
+                "$before" "${#text}" "$(( before - ${#text} ))" >&2
+        fi
+    fi
+
+    if [ "${#text}" -gt "$MAX_INPUT" ]; then
+        text="${text:0:$MAX_INPUT}"
+        notify "Texto recortado a $MAX_INPUT caracteres."
+    fi
+
+    if [ "$SUMMARY" = "on" ] && [ "${#text}" -ge "$MIN_CHARS_SUMMARY" ]; then
+        kind="resumen"
+        spoken=$(summarize "$text")
+        if [ -z "${spoken//[[:space:]]/}" ]; then
+            spoken="${text:0:$FALLBACK_CHARS}"
+            notify "No se pudo resumir; se lee el principio del texto."
+        fi
+    else
+        spoken="$text"
+    fi
+
+    if [ "$DRY_RUN" = "1" ]; then
+        printf '%s\n' "$spoken"
+        return 0
+    fi
+
+    if [ -z "$TOKEN" ]; then
+        notify "Falta el token: define SPEECHIFY_TOKEN en config.sh o en .env.local"
+        return 1
+    fi
+
+    hash=$(printf '%s|%s|%s|%s' "$MODEL" "$VOICE_ID" "$LANGUAGE" "$spoken" | sha256sum | cut -c1-16)
+
+    command -v mpv >/dev/null 2>&1 || { notify "mpv no esta instalado."; return 1; }
+
+    printf '%s' "$$" >"$SCRIPT_PID"
+    rm -f "$SOCK"
+
+    if [ -s "$AUDIO_FILE" ] && [ -f "$KEY_FILE" ] &&
+        [ "$(cat "$KEY_FILE" 2>/dev/null)" = "$hash" ]; then
+        # Same text as the last one synthesized: replay it from disk, no API call.
+        mpv --no-video --no-terminal --really-quiet --speed="$MPV_SPEED" \
+            --input-ipc-server="$SOCK" -- "$AUDIO_FILE" >/dev/null 2>&1 &
+        wait $!
+        return 0
+    fi
+
+    # The notification is feedback only: the quota lives in the bar panel now.
+    # The meter is still refreshed in the background (silently) so the panel's ring
+    # has fresh numbers, and the audio path never waits for it.
+    notify "Generando $kind" "$(num_fmt "${#spoken}") caracteres"
+    if [ "${FREE_QUOTA_CHARS:-0}" -gt 0 ] 2>/dev/null; then
+        refresh_usage_bg &
+    fi
+
+    play_streaming "$spoken" "$AUDIO_FILE" "$PART_FILE" "$KEY_FILE" "$hash"
+}
+
+cmd_pause() {
+    if ipc '{"command":["cycle","pause"]}'; then
+        return 0
+    fi
+    notify "Nada sonando."
+    return 1
+}
+
+cmd_stop() {
+    if [ ! -f "$SCRIPT_PID" ] && [ ! -S "$SOCK" ]; then
+        notify "Nada sonando."
+        return 1
+    fi
+    stop_playback
+    return 0
+}
+
+cmd_usage() {
+    # Read-only: workspace credit, month-to-date spend and metered characters.
+    # Optional window: usage --since <ISO> [--until <ISO>]
+    [ -n "$TOKEN" ] || { notify "Falta el token: define SPEECHIFY_TOKEN en config.sh o en .env.local"; return 1; }
+    local since="" until=""
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --since) since="${2:-}"; shift 2 ;;
+            --until) until="${2:-}"; shift 2 ;;
+            *) shift ;;
+        esac
+    done
+
+    local ws="$API_BASE/v1/workspaces/current" bal use code
+
+    bal=$(curl -sS -w '\n%{http_code}' -H "Authorization: Bearer $TOKEN" "$ws/balance" 2>/dev/null)
+    code="${bal##*$'\n'}"
+    bal="${bal%$'\n'*}"
+    if [ "$code" != "200" ]; then
+        notify "Saldo no disponible (HTTP $code): $(jq -r '.error.code // "?"' <<<"$bal" 2>/dev/null). Requiere una clave con billing:read."
+        return 1
+    fi
+
+    use=$(curl -sS -w '\n%{http_code}' -G \
+        --data-urlencode "group_by=model" \
+        ${since:+--data-urlencode "starting_at=$since"} \
+        ${until:+--data-urlencode "ending_at=$until"} \
+        -H "Authorization: Bearer $TOKEN" "$ws/usage" 2>/dev/null)
+    code="${use##*$'\n'}"
+    use="${use%$'\n'*}"
+
+    jq -r '
+      "Credito disponible: \(.available_usd) USD"
+      + (if (.held_usd // 0) > 0 then "  (retenido: \(.held_usd) USD)" else "" end)
+      + "\nGasto del mes:      \(.monthly_spend // 0) USD"
+      + (if .monthly_budget then "\nPresupuesto:        \(.monthly_spend) de \(.monthly_budget) USD (\(.monthly_budget_status))" else "" end)
+      + "\nLeido:              \(.as_of)"
+    ' <<<"$bal"
+
+    if [ "$code" != "200" ]; then
+        notify "Informe de uso no disponible (HTTP $code): $(jq -r '.error.code // "?"' <<<"$use" 2>/dev/null)"
+        return 1
+    fi
+
+    jq -r '
+      "",
+      "Uso de este mes (grupo: modelo)",
+      ( [.groups[] | select(.product == "tts")]
+        | if length == 0 then "  (sin sintesis este mes)"
+          else (.[] | "  \(.value // "sin modelo"): \(.quantity | floor) \(.unit), \(.cost_usd) USD") end ),
+      ([.groups[] | select(.product == "tts") | .quantity] | add // 0) as $chars
+      | "  TOTAL: \($chars | floor) caracteres",
+      "",
+      "Coste del mes: \(.total_cost_usd) USD",
+      "Ventana: \(.starting_at) -> \(.ending_at)"
+    ' <<<"$use"
+
+    printf '\nCuota mensual: %s\n' "$(quota_line "$(jq -r '[.groups[] | select(.product == "tts") | .quantity] | add // 0 | floor' <<<"$use")" 0 "$FREE_QUOTA_CHARS")"
+    printf 'Referencia del plan gratuito: 500.000 caracteres al mes con simba-3.0/3.2.\n'
+    return 0
+}
+
+case "${1:-speak}" in
+    speak | play) cmd_speak ;;
+    pause | toggle) cmd_pause ;;
+    stop | cancel) cmd_stop ;;
+    usage | balance) shift; cmd_usage "$@" ;;
+    state) cmd_state ;;
+    voices) voices_json "${2:-}" | jq . ;;
+    set) cmd_set "${2:-}" "${3:-}" ;;
+    set-token) cmd_set_token ;;
+    -h | --help | help)
+        sed -n '2,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+        ;;
+    *)
+        printf 'Uso: %s {speak|pause|stop|usage|state|voices|set|set-token}\n' "${0##*/}" >&2
+        exit 2
+        ;;
+esac

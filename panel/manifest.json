@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "id": "clipboardspeech.panel",
+  "name": "ClipboardSpeech",
+  "version": "1.0.0",
+  "description": "ClipboardSpeech settings in the Omarchy bar: summary, speed and voice.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "ClipboardSpeech",
+    "description": "Read ClipboardSpeech's settings, change summary, speed and voice, and see the remaining quota.",
+    "category": "Audio",
+    "allowMultiple": false,
+    "defaults": {
+      "scriptPath": "/home/verdu/Projects/clipboard-speech/clipboard-speech"
+    },
+    "schema": [
+      {
+        "key": "scriptPath",
+        "type": "string",
+        "label": "Script path",
+        "defaultValue": "/home/verdu/Projects/clipboard-speech/clipboard-speech"
+      }
+    ],
+    "defaultSection": "right"
+  },
+  "author": "ClipboardSpeech",
+  "license": "MIT"
+}

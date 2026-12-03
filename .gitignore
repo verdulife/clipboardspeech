@@ -1,0 +1,7 @@
+config.sh
+settings.conf
+.env*
+*.mp3
+*.part
+.atl/
+odd/
