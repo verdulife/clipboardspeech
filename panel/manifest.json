@@ -16,14 +16,14 @@
     "category": "Audio",
     "allowMultiple": false,
     "defaults": {
-      "scriptPath": "/home/verdu/Projects/clipboard-speech/clipboard-speech"
+      "scriptPath": ""
     },
     "schema": [
       {
         "key": "scriptPath",
         "type": "string",
         "label": "Script path",
-        "defaultValue": "/home/verdu/Projects/clipboard-speech/clipboard-speech"
+        "defaultValue": ""
       }
     ],
     "defaultSection": "right"

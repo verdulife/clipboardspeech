@@ -44,8 +44,8 @@ sudo pacman -S jq curl mpv socat libnotify wl-clipboard
 ## Install
 
 ```bash
-git clone https://github.com/verdulife/clipboardspeech.git ~/Projects/clipboardspeech
-cd ~/Projects/clipboardspeech
+git clone https://github.com/verdulife/clipboardspeech.git ~/Projects/clipboard-speech
+cd ~/Projects/clipboard-speech
 
 cp config.example.sh config.sh
 chmod 600 config.sh
@@ -84,6 +84,34 @@ lives elsewhere, either edit `panel/manifest.json` or set it per widget in
 
 Editing the plugin does **not** hot-reload (the shell watches its own plugin directory, and this
 one is a copy): re-copy and `omarchy restart shell` after changes.
+
+## Where it works
+
+| Part | Needs |
+|---|---|
+| The CLI (`speak`, `pause`, `stop`, `usage`) | Any Wayland compositor with `wl-clipboard`, `mpv`, `socat`, `jq`, `curl` and a notification daemon |
+| The bar panel | Omarchy's shell (Quickshell) — it uses `Panel`, `BarIconButton`, `KeyboardPanel` and the kit's controls, so it does **not** load in a plain Hyprland setup |
+| The keybindings editor | A Hyprland config at `~/.config/hypr/bindings.lua` using the `o.bind(...)` style |
+
+Tested on Omarchy (Arch + Hyprland + Wayland). Nothing is Omarchy-specific in the script itself.
+
+## Read this before installing
+
+- **A token costs money.** Speechify bills per spoken character (1 USD per 100k). The free tier
+  includes 500,000 characters a month with `simba-3.0`/`3.2`, 333,000 with `simba-3.5`. The panel's
+  ring shows where you stand.
+- **`ALT + <letter>` is global.** Those two binds take the combination away from every application.
+  Pick something you do not use; the panel refuses combos another widget already owns.
+- **The panel is a copy, not a link.** It lives in `~/.config/omarchy/plugins/`, so editing this
+  repo does not update it; re-copy and `omarchy restart shell`.
+- **The keybinding editor writes your Hyprland config.** It rewrites a single line, reloads
+  Hyprland and restores the file if `hyprctl configerrors` complains, but keep your own backup the
+  first time.
+- **The first summary after an idle period is slow** (25–35 s while the free model loads); the
+  following ones take 5–8 s. Raise `MIN_CHARS_SUMMARY` if you would rather read text verbatim.
+- **What is stored:** the last audio and a truncated hash of its text, nothing else. The token
+  lives in a `600` file. See the table further down.
+- A panel taller than the screen is not scrollable: keep the sections short if you add to it.
 
 ## Usage
 

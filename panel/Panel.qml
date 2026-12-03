@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Effects
 import QtQuick.Shapes
+import Quickshell
 import Quickshell.Io
 import qs.Commons
 import qs.Commons as Commons
@@ -21,7 +22,13 @@ Panel {
 
   // Declared in manifest.json (barWidget.defaults and barWidget.schema), so
   // shell.json can point this widget at another checkout.
-  readonly property string scriptPath: String(setting("scriptPath", "/home/verdu/Projects/clipboard-speech/clipboard-speech"))
+  // No absolute path is shipped: the setting wins, and the default is the layout the
+  // README recommends, so a fresh clone works without editing anything.
+  readonly property string scriptPath: {
+    var configured = String(setting("scriptPath", ""))
+    if (configured !== "") return configured
+    return Quickshell.env("HOME") + "/Projects/clipboard-speech/clipboard-speech"
+  }
   // The bar sizes a widget by its implicit size; without these it gets 0x0 and
   // the icon is laid out into nothing (an invisible slot in the bar).
   implicitWidth: button.implicitWidth
