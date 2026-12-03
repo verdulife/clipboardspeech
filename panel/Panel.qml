@@ -57,6 +57,8 @@ Panel {
   readonly property var quota: snapshot && snapshot.quota ? snapshot.quota : ({})
   readonly property bool playing: snapshot ? snapshot.playing === true : false
   readonly property bool tokenConfigured: snapshot ? snapshot.tokenConfigured === true : false
+  readonly property var keybinds: snapshot && snapshot.keys ? snapshot.keys : ({})
+  property string keyStatus: ""
   readonly property string currentVoiceId: root.prefs.voice ? String(root.prefs.voice) : ""
   readonly property var currentVoice: root.voiceById(root.snapshot, root.currentVoiceId)
   readonly property string currentLocale: root.localeOf(root.snapshot)
@@ -159,6 +161,14 @@ Panel {
 
   function setSummary(enabled) {
     root.request(["set", "summary", enabled ? "on" : "off"])
+  }
+
+  function saveKey(action, value) {
+    if (keyProcess.running) return
+    keyProcess.callAction = action
+    keyProcess.callChord = String(value || "")
+    root.keyStatus = "Guardando…"
+    keyProcess.running = true
   }
 
   function saveToken(value) {
@@ -292,6 +302,23 @@ Panel {
         root.refreshState()
       }
       root.pump()
+    }
+  }
+
+  // Rewrites the bind line in bindings.lua and reloads Hyprland; the script rolls
+  // back on any config error and rejects combos another bind already owns.
+  Process {
+    id: keyProcess
+    property string callAction: ""
+    property string callChord: ""
+    command: [root.scriptPath, "set-key", callAction, callChord]
+    stdout: StdioCollector { id: keyOut; waitForEnd: true }
+    stderr: StdioCollector { id: keyErr; waitForEnd: true }
+    onExited: function(code) {
+      root.keyStatus = code === 0
+        ? String(keyOut.text).trim()
+        : (String(keyErr.text).trim() || "No se pudo guardar")
+      if (code === 0) root.refreshState()
     }
   }
 
@@ -534,6 +561,79 @@ Panel {
         onChanged: function(selected) { root.setVoice(selected) }
       }
 
+      PanelSeparator {
+        width: parent.width
+      }
+
+      Text {
+        textFormat: Text.PlainText
+        text: "Configura los botones"
+        color: root.popupText
+        font.family: Style.font.family
+        font.pixelSize: Style.font.subtitle
+        font.bold: true
+      }
+
+      Row {
+        width: parent.width
+        spacing: Style.space(8)
+
+        Text {
+          width: Style.space(92)
+          anchors.verticalCenter: parent.verticalCenter
+          textFormat: Text.PlainText
+          text: "Hablar"
+          color: root.popupText
+          font.family: Style.font.family
+          font.pixelSize: Style.font.body
+        }
+
+        TextField {
+          id: speakKeyField
+          width: parent.width - Style.space(92) - parent.spacing
+          text: String(root.keybinds.speak || "")
+          placeholderText: "ALT + X"
+          foreground: root.popupText
+          onAccepted: root.saveKey("speak", text)
+        }
+      }
+
+      Row {
+        width: parent.width
+        spacing: Style.space(8)
+
+        Text {
+          width: Style.space(92)
+          anchors.verticalCenter: parent.verticalCenter
+          textFormat: Text.PlainText
+          text: "Pausa"
+          color: root.popupText
+          font.family: Style.font.family
+          font.pixelSize: Style.font.body
+        }
+
+        TextField {
+          id: pauseKeyField
+          width: parent.width - Style.space(92) - parent.spacing
+          text: String(root.keybinds.pause || "")
+          placeholderText: "ALT + C"
+          foreground: root.popupText
+          onAccepted: root.saveKey("pause", text)
+        }
+      }
+
+      Text {
+        width: parent.width
+        textFormat: Text.PlainText
+        wrapMode: Text.WordWrap
+        text: root.keyStatus !== ""
+          ? root.keyStatus
+          : "Escribe la combinación y pulsa Intro. Hablar lee el portapapeles; Pausa alterna pausa y reanudar."
+        color: Qt.darker(root.popupText, 1.5)
+        font.family: Style.font.family
+        font.pixelSize: Style.font.caption
+      }
+
       // Separator: the token block is not part of the settings above it.
       PanelSeparator {
         width: parent.width
@@ -560,8 +660,8 @@ Panel {
           text: root.tokenStatus !== ""
             ? root.tokenStatus
             : (root.tokenConfigured
-                ? "Token de Speechify añadido · pulsa para cambiarlo"
-                : "Falta el token de Speechify · pulsa para añadirlo")
+                ? "Token añadido · pulsa para cambiarlo"
+                : "Falta el token · pulsa para añadirlo")
           color: Qt.darker(root.popupText, 1.4)
           font.family: Style.font.family
           font.pixelSize: Style.font.caption

@@ -232,6 +232,120 @@ refresh_usage_bg() {
     usage_state_write "$used"
 }
 
+# ---------------------------------------------------------------- keybindings
+BINDINGS_FILE="${BINDINGS_FILE:-$HOME/.config/hypr/bindings.lua}"
+
+chord_bind_line() {
+    # Prints the o.bind(...) line that runs one of our actions, or nothing.
+    local action="$1"
+    [ -f "$BINDINGS_FILE" ] || return 0
+    grep -E "clipboard-speech ${action}\"" "$BINDINGS_FILE" 2>/dev/null | head -1
+}
+
+chord_of_action() {
+    # The chord is the first quoted string of that line.
+    chord_bind_line "$1" | sed -E 's/^[^"]*"([^"]*)".*/\1/'
+}
+
+chord_modmask() {
+    # "ALT + X" -> "72:X" (SUPER=64 ALT=8 CTRL=4 SHIFT=1), empty when invalid.
+    printf '%s' "$1" | awk -F'+' '{
+        mask = 0; key = ""
+        for (i = 1; i <= NF; i++) {
+            tok = toupper($i); gsub(/^ +| +$/, "", tok)
+            if (tok == "") continue
+            if (tok == "SUPER" || tok == "META") mask += 64
+            else if (tok == "ALT") mask += 8
+            else if (tok == "CTRL" || tok == "CONTROL") mask += 4
+            else if (tok == "SHIFT") mask += 1
+            else key = tok
+        }
+        if (key == "") exit
+        printf "%d:%s", mask, key
+    }'
+}
+
+keys_json() {
+    jq -n --arg speak "$(chord_of_action speak)" --arg pause "$(chord_of_action pause)" \
+        --arg file "$BINDINGS_FILE" \
+        '{speak: $speak, pause: $pause, file: $file}'
+}
+
+cmd_keys() { keys_json | jq .; }
+
+cmd_set_key() {
+    local action="${1:-}" chord="${2:-}" pair mask keyname line desc backup taken
+    case "$action" in
+        speak) desc="Speak clipboard" ;;
+        pause) desc="Pause / resume speech" ;;
+        *) printf 'Accion desconocida: %s\n' "$action" >&2; return 1 ;;
+    esac
+    pair=$(chord_modmask "$chord")
+    if [ -z "$pair" ]; then
+        printf 'Atajo invalido: %s\n' "$chord" >&2
+        return 1
+    fi
+    mask="${pair%%:*}"
+    keyname="${pair##*:}"
+    case "$keyname" in
+        [A-Z] | F[0-9] | F1[0-9] | SPACE | RETURN | TAB | PRINT | INSERT | DELETE | HOME | END | ESCAPE) ;;
+        *)
+            printf 'Clave no valida: %s (usa una letra, F1-F19 o SPACE/RETURN/TAB)\n' "$keyname" >&2
+            return 1
+            ;;
+    esac
+    if [ "$mask" = "0" ]; then
+        printf 'Hace falta al menos un modificador (ALT, CTRL, SHIFT, SUPER)\n' >&2
+        return 1
+    fi
+
+    # Refuse a combo another bind already owns.
+    taken=$(hyprctl binds -j 2>/dev/null | jq -r --arg m "$mask" --arg k "$keyname" --arg d "$desc" \
+        '[.[] | select((.modmask|tonumber) == ($m|tonumber))
+              | select((.["key"]|ascii_upcase) == $k)
+              | select((.description // "") != $d)] | length')
+    if [ "$taken" != "0" ]; then
+        printf 'Ese atajo ya esta en uso\n' >&2
+        return 1
+    fi
+
+    [ -f "$BINDINGS_FILE" ] || { printf 'No existe %s\n' "$BINDINGS_FILE" >&2; return 1; }
+    line=$(chord_bind_line "$action")
+    if [ -z "$line" ]; then
+        printf 'No encuentro el atajo de %s en %s\n' "$action" "${BINDINGS_FILE##*/}" >&2
+        return 1
+    fi
+    backup="$BINDINGS_FILE.cbs.$$"
+    cp "$BINDINGS_FILE" "$backup" || return 1
+    local before after
+    before=$(wc -l <"$BINDINGS_FILE")
+    # Rewrite the whole file with only that line changed: writing just the line
+    # would replace the user's config with it.
+    awk -v pat="clipboard-speech ${action}\"" -v chord="$chord" '
+        index($0, pat) > 0 { sub(/"[^"]*"/, "\"" chord "\"") }
+        { print }
+    ' "$BINDINGS_FILE" >"$BINDINGS_FILE.$$" || { rm -f "$backup" "$BINDINGS_FILE.$$"; return 1; }
+    after=$(wc -l <"$BINDINGS_FILE.$$")
+    if [ "$after" -lt "$before" ] || [ "$after" -lt 5 ]; then
+        rm -f "$backup" "$BINDINGS_FILE.$$"
+        printf 'Reescritura sospechosa; no se toco nada\n' >&2
+        return 1
+    fi
+    mv -f "$BINDINGS_FILE.$$" "$BINDINGS_FILE" || { rm -f "$backup"; return 1; }
+
+    # Hyprland validates for us: on any config error, put the file back.
+    hyprctl reload >/dev/null 2>&1
+    sleep 0.5
+    if [ -n "$(hyprctl configerrors 2>/dev/null)" ]; then
+        mv -f "$backup" "$BINDINGS_FILE"
+        hyprctl reload >/dev/null 2>&1
+        printf 'Hyprland rechazo el cambio; restaurado\n' >&2
+        return 1
+    fi
+    rm -f "$backup"
+    printf '%s = %s\n' "$action" "$chord"
+}
+
 # ---------------------------------------------------------------- panel bridge
 # The bar panel never touches files or the network: it asks these three commands.
 voices_json() {
@@ -385,12 +499,14 @@ cmd_state() {
         --argjson used "${used:-0}" --argjson cap "${cap:-0}" \
         --argjson voices "$voices" --argjson locales "$(voices_locales)" \
         --argjson tokenSet "$( [ -n "$TOKEN" ] && echo true || echo false )" \
+        --argjson keys "$(keys_json)" \
         '{ok: true,
           playing: $playing,
           settings: {summary: ($summary == "on"), speed: ($speed | tonumber? // 1),
                      voice: $voice, model: $model, language: $language, languageEffective: $lang},
           quota: {used: $used, cap: $cap},
           tokenConfigured: $tokenSet,
+          keys: $keys,
           locales: $locales,
           voices: $voices}'
 }
@@ -692,6 +808,8 @@ case "${1:-speak}" in
     voices) voices_json "${2:-}" | jq . ;;
     set) cmd_set "${2:-}" "${3:-}" ;;
     set-token) cmd_set_token ;;
+    keys) cmd_keys ;;
+    set-key) cmd_set_key "${2:-}" "${3:-}" ;;
     -h | --help | help)
         sed -n '2,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
         ;;

@@ -101,10 +101,20 @@ From the keybindings, or by hand:
 ./clipboard-speech set summary on
 ./clipboard-speech set voice bernat
 printf 'sk_...' | ./clipboard-speech set-token   # validated, then saved with mode 600
+./clipboard-speech keys                          # the current chords, read from bindings.lua
+./clipboard-speech set-key speak 'ALT + Y'       # rewrites that bind and reloads Hyprland
 DRY_RUN=1 ./clipboard-speech speak               # print what would be spoken, no network
 TIMING=1 ./clipboard-speech speak                # report synthesis timings
 DEBUG=1 ./clipboard-speech speak                 # report normalisation savings too
 ```
+
+## Keybindings from the panel
+
+The panel's **Configura los botones** section edits the two chords in
+`~/.config/hypr/bindings.lua` directly. `set-key` refuses a chord without a modifier, a key it
+does not recognise, or one another widget already owns (checked against `hyprctl binds`), rewrites
+only the matching line, reloads Hyprland and **rolls the file back** if `hyprctl configerrors`
+reports anything.
 
 ## Settings
 
