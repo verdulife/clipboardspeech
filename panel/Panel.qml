@@ -373,7 +373,7 @@ Panel {
     bar: root.bar
     open: root.opened
     contentWidth: panel.fittedContentWidth(Style.space(360))
-    contentHeight: panel.fittedContentHeight(column.implicitHeight, Style.space(560))
+    contentHeight: panel.fittedContentHeight(column.implicitHeight, Style.space(720))
 
     Column {
       id: column
@@ -574,51 +574,53 @@ Panel {
         font.bold: true
       }
 
+      // Side by side so the block below stays reachable: the panel has no scroll.
       Row {
         width: parent.width
-        spacing: Style.space(8)
+        spacing: Style.space(12)
 
-        Text {
-          width: Style.space(92)
-          anchors.verticalCenter: parent.verticalCenter
-          textFormat: Text.PlainText
-          text: "Hablar"
-          color: root.popupText
-          font.family: Style.font.family
-          font.pixelSize: Style.font.body
+        Column {
+          width: (parent.width - parent.spacing) / 2
+          spacing: Style.space(3)
+
+          Text {
+            textFormat: Text.PlainText
+            text: "Hablar"
+            color: root.popupText
+            font.family: Style.font.family
+            font.pixelSize: Style.font.body
+          }
+
+          TextField {
+            id: speakKeyField
+            width: parent.width
+            text: String(root.keybinds.speak || "")
+            placeholderText: "ALT + X"
+            foreground: root.popupText
+            onAccepted: root.saveKey("speak", text)
+          }
         }
 
-        TextField {
-          id: speakKeyField
-          width: parent.width - Style.space(92) - parent.spacing
-          text: String(root.keybinds.speak || "")
-          placeholderText: "ALT + X"
-          foreground: root.popupText
-          onAccepted: root.saveKey("speak", text)
-        }
-      }
+        Column {
+          width: (parent.width - parent.spacing) / 2
+          spacing: Style.space(3)
 
-      Row {
-        width: parent.width
-        spacing: Style.space(8)
+          Text {
+            textFormat: Text.PlainText
+            text: "Pausa / reanudar"
+            color: root.popupText
+            font.family: Style.font.family
+            font.pixelSize: Style.font.body
+          }
 
-        Text {
-          width: Style.space(92)
-          anchors.verticalCenter: parent.verticalCenter
-          textFormat: Text.PlainText
-          text: "Pausa"
-          color: root.popupText
-          font.family: Style.font.family
-          font.pixelSize: Style.font.body
-        }
-
-        TextField {
-          id: pauseKeyField
-          width: parent.width - Style.space(92) - parent.spacing
-          text: String(root.keybinds.pause || "")
-          placeholderText: "ALT + C"
-          foreground: root.popupText
-          onAccepted: root.saveKey("pause", text)
+          TextField {
+            id: pauseKeyField
+            width: parent.width
+            text: String(root.keybinds.pause || "")
+            placeholderText: "ALT + C"
+            foreground: root.popupText
+            onAccepted: root.saveKey("pause", text)
+          }
         }
       }
 
@@ -628,7 +630,7 @@ Panel {
         wrapMode: Text.WordWrap
         text: root.keyStatus !== ""
           ? root.keyStatus
-          : "Escribe la combinación y pulsa Intro. Hablar lee el portapapeles; Pausa alterna pausa y reanudar."
+          : "Escribe la combinación y pulsa Intro."
         color: Qt.darker(root.popupText, 1.5)
         font.family: Style.font.family
         font.pixelSize: Style.font.caption
