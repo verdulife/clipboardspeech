@@ -111,8 +111,9 @@ Tested on Omarchy (Arch + Hyprland + Wayland). Nothing is Omarchy-specific in th
   Hyprland and restores the file if `hyprctl configerrors` complains, but keep your own backup the
   first time.
 - **Summarising needs a local agent CLI.** `SUMMARY=on` shells out to `opencode` (a bridge to a free
-  model) or `codex`. If the bridge is missing or not logged in, the summary cannot run: the panel
-  greys the switch with the reason and the CLI reads the text whole.
+  model) or `codex`. OpenCode's free models need no login, so having the binary is enough; if it is
+  missing entirely the summary cannot run, and the panel greys the switch with the reason while the
+  CLI reads the text whole.
 - **The first summary after an idle period is slow** (25–35 s while the free model loads); the
   following ones take 5–8 s. Raise `MIN_CHARS_SUMMARY` if you would rather read text verbatim.
 - **What is stored:** the last audio and a truncated hash of its text, nothing else. The token
