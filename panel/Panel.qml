@@ -56,6 +56,7 @@ Panel {
   readonly property var prefs: snapshot && snapshot.settings ? snapshot.settings : ({})
   readonly property var quota: snapshot && snapshot.quota ? snapshot.quota : ({})
   readonly property bool playing: snapshot ? snapshot.playing === true : false
+  readonly property bool tokenConfigured: snapshot ? snapshot.tokenConfigured === true : false
   readonly property string currentVoiceId: root.prefs.voice ? String(root.prefs.voice) : ""
   readonly property var currentVoice: root.voiceById(root.snapshot, root.currentVoiceId)
   readonly property string currentLocale: root.localeOf(root.snapshot)
@@ -545,6 +546,7 @@ Panel {
 
         Button {
           iconText: "\uf084"   // Nerd Font key: monochrome, takes the panel colour
+          bordered: true      // reads as a button before you hover it
           onClicked: {
             root.tokenOpen = !root.tokenOpen
             root.tokenStatus = ""
@@ -555,7 +557,11 @@ Panel {
           anchors.verticalCenter: parent.verticalCenter
           width: parent.width - parent.spacing - Style.space(40)
           textFormat: Text.PlainText
-          text: root.tokenStatus !== "" ? root.tokenStatus : "Token de Speechify"
+          text: root.tokenStatus !== ""
+            ? root.tokenStatus
+            : (root.tokenConfigured
+                ? "Token de Speechify añadido · pulsa para cambiarlo"
+                : "Falta el token de Speechify · pulsa para añadirlo")
           color: Qt.darker(root.popupText, 1.4)
           font.family: Style.font.family
           font.pixelSize: Style.font.caption

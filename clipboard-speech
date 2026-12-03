@@ -384,11 +384,13 @@ cmd_state() {
         --arg model "$MODEL" --arg language "$LANGUAGE" --arg lang "$lang" --arg speed "$MPV_SPEED" \
         --argjson used "${used:-0}" --argjson cap "${cap:-0}" \
         --argjson voices "$voices" --argjson locales "$(voices_locales)" \
+        --argjson tokenSet "$( [ -n "$TOKEN" ] && echo true || echo false )" \
         '{ok: true,
           playing: $playing,
           settings: {summary: ($summary == "on"), speed: ($speed | tonumber? // 1),
                      voice: $voice, model: $model, language: $language, languageEffective: $lang},
           quota: {used: $used, cap: $cap},
+          tokenConfigured: $tokenSet,
           locales: $locales,
           voices: $voices}'
 }
