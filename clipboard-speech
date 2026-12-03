@@ -500,6 +500,7 @@ cmd_state() {
         --argjson voices "$voices" --argjson locales "$(voices_locales)" \
         --argjson tokenSet "$( [ -n "$TOKEN" ] && echo true || echo false )" \
         --argjson keys "$(keys_json)" \
+        --arg engine "$(summary_engine)" --arg engineReason "$(summary_unavailable_reason)" \
         '{ok: true,
           playing: $playing,
           settings: {summary: ($summary == "on"), speed: ($speed | tonumber? // 1),
@@ -507,6 +508,7 @@ cmd_state() {
           quota: {used: $used, cap: $cap},
           tokenConfigured: $tokenSet,
           keys: $keys,
+          summaryEngine: {name: $engine, available: ($engine != ""), reason: $engineReason},
           locales: $locales,
           voices: $voices}'
 }
@@ -526,6 +528,20 @@ normalize_text() {
 }
 
 # ---------------------------------------------------------------- summarization
+summary_engine() {
+    # The summary is not a Speechify feature: it needs a local agent CLI, and the
+    # default one (opencode) is a bridge to a free model. Report which one exists.
+    if command -v opencode >/dev/null 2>&1; then
+        printf 'opencode'
+    elif command -v codex >/dev/null 2>&1; then
+        printf 'codex'
+    fi
+}
+
+summary_unavailable_reason() {
+    printf 'no encuentro opencode ni codex'
+}
+
 summarize() {
     local text="$1" out=""
 
@@ -670,7 +686,9 @@ cmd_speak() {
         notify "Texto recortado a $MAX_INPUT caracteres."
     fi
 
-    if [ "$SUMMARY" = "on" ] && [ "${#text}" -ge "$MIN_CHARS_SUMMARY" ]; then
+    if [ "$SUMMARY" = "on" ] && [ -z "$(summary_engine)" ]; then
+        notify "Sin resumen" "no encuentro opencode ni codex; se lee el texto completo"
+    elif [ "$SUMMARY" = "on" ] && [ "${#text}" -ge "$MIN_CHARS_SUMMARY" ]; then
         # The summary can take 5-35 s: say so instead of staying silent.
         notify "Resumiendo" "$(num_fmt "${#text}") caracteres"
         kind="resumen"

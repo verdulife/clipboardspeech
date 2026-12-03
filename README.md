@@ -32,7 +32,10 @@ why buffering costs seconds proportional to the audio length.
 
 - Wayland with Hyprland (uses `wl-clipboard`, `hyprctl` conventions from Omarchy)
 - `curl`, `jq`, `mpv`, `socat`, `notify-send` (package group `libnotify`)
-- Optional, only for `SUMMARY=on`: `opencode` (default) or `codex`
+- Optional, **only for `SUMMARY=on`**: `opencode` (the default) or `codex`. The summary is not a
+  Speechify feature: it runs a local agent CLI, and `opencode` works as a bridge to a free model.
+  With neither installed the summary is unavailable — the panel disables the **Resumir** switch,
+  greys it and says why, and from the command line the text is read in full with a notice.
 - A Speechify API token
 
 On Arch:
@@ -107,6 +110,9 @@ Tested on Omarchy (Arch + Hyprland + Wayland). Nothing is Omarchy-specific in th
 - **The keybinding editor writes your Hyprland config.** It rewrites a single line, reloads
   Hyprland and restores the file if `hyprctl configerrors` complains, but keep your own backup the
   first time.
+- **Summarising needs a local agent CLI.** `SUMMARY=on` shells out to `opencode` (a bridge to a free
+  model) or `codex`. If the bridge is missing or not logged in, the summary cannot run: the panel
+  greys the switch with the reason and the CLI reads the text whole.
 - **The first summary after an idle period is slow** (25–35 s while the free model loads); the
   following ones take 5–8 s. Raise `MIN_CHARS_SUMMARY` if you would rather read text verbatim.
 - **What is stored:** the last audio and a truncated hash of its text, nothing else. The token

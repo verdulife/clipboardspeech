@@ -65,6 +65,11 @@ Panel {
   readonly property bool playing: snapshot ? snapshot.playing === true : false
   readonly property bool tokenConfigured: snapshot ? snapshot.tokenConfigured === true : false
   readonly property var keybinds: snapshot && snapshot.keys ? snapshot.keys : ({})
+  // The summary needs a local agent CLI; when there is none the switch is disabled
+  // and says why, instead of failing silently after the press.
+  readonly property bool summaryAvailable: !!(snapshot && snapshot.summaryEngine && snapshot.summaryEngine.available)
+  readonly property string summaryReason: (snapshot && snapshot.summaryEngine && snapshot.summaryEngine.reason)
+    ? String(snapshot.summaryEngine.reason) : "sin motor de resumen"
   property string keyStatus: ""
   readonly property string currentVoiceId: root.prefs.voice ? String(root.prefs.voice) : ""
   readonly property var currentVoice: root.voiceById(root.snapshot, root.currentVoiceId)
@@ -502,9 +507,12 @@ Panel {
       Toggle {
         id: summaryToggle
         width: parent.width
-        enabled: root.snapshot !== null
+        enabled: root.snapshot !== null && root.summaryAvailable
+        opacity: root.summaryAvailable ? 1.0 : 0.45
         label: "Resumir"
-        description: "Leer un resumen en vez del texto completo"
+        description: root.summaryAvailable
+          ? "Leer un resumen en vez del texto completo"
+          : "No disponible: " + root.summaryReason
         foreground: root.popupText
         // The kit's Toggle is stateless: the script's answer sets `checked`
         // again through applyState().
