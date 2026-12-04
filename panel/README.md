@@ -1,7 +1,7 @@
-# ClipboardSpeech panel
+# Clipboard Speech panel
 
 Plugin de barra de Omarchy (`clipboardspeech.panel`) que pone un icono junto al
-reloj y abre un panel con los ajustes de ClipboardSpeech: resumen, velocidad y
+reloj y abre un panel con los ajustes de Clipboard Speech: resumen, velocidad y
 voz, más la cuota consumida.
 
 El panel no habla con la API, no conoce el token y no escribe ficheros: cada
@@ -28,10 +28,10 @@ cargar el plugin.
 
 ## Instalar y recargar
 
-El plugin se enlaza desde `~/.config/omarchy/plugins/` y se registra en
-`bar.layout` de `~/.config/omarchy/shell.json` (por ejemplo en `tray`). Guardar
-cualquier fichero bajo `~/.config/omarchy/plugins/` recarga el código; si no
-basta:
+El plugin se copia a `~/.config/omarchy/plugins/` (eso hace `./install.sh`, que
+además apunta `scriptPath` a tu checkout) y se registra en `bar.layout` de
+`~/.config/omarchy/shell.json` (por ejemplo en `tray`). Guardar cualquier fichero
+bajo `~/.config/omarchy/plugins/` recarga el código; si no basta:
 
 ```bash
 omarchy-shell shell rescanPlugins
@@ -39,8 +39,9 @@ omarchy-shell shell rescanPlugins
 
 ## Recargar
 
-Este plugin vive en el proyecto y se enlaza en `~/.config/omarchy/plugins/`, así que la
-recarga en caliente no lo ve. Después de cualquier cambio:
+Este plugin vive en el proyecto y se copia en `~/.config/omarchy/plugins/`, así que la
+recarga en caliente no lo ve: editar el repo no cambia el plugin cargado. Después de
+cualquier cambio, vuelve a copiarlo (o ejecuta `./install.sh` desde la raíz) y recarga:
 
 ```bash
 omarchy restart shell

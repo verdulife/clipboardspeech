@@ -7,7 +7,7 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 
-// Bar icon plus settings panel for ClipboardSpeech.
+// Bar icon plus settings panel for Clipboard Speech.
 //
 // This panel is a thin client of the script: it reads `state`, asks `voices`
 // for a language, and writes through `set`. The script owns settings.conf,
@@ -372,7 +372,7 @@ Panel {
     }
     fontSize: Style.font.icon
     foreground: root.foreground
-    tooltipText: "ClipboardSpeech"
+    tooltipText: "Clipboard Speech"
     onPressed: function(buttonCode) {
       if (buttonCode === Qt.LeftButton) root.togglePanel()
     }
@@ -395,7 +395,7 @@ Panel {
       Text {
         width: parent.width
         textFormat: Text.PlainText
-        text: "ClipboardSpeech"
+        text: "Clipboard Speech"
         color: root.popupText
         font.family: Style.font.family
         font.pixelSize: Style.font.heading

@@ -1,16 +1,21 @@
 #!/usr/bin/env bash
-# ClipboardSpeech — read the clipboard aloud through Speechify TTS.
+# Clipboard Speech — read the clipboard aloud through Speechify TTS.
 #
-#   clipboard-speech speak   speak the clipboard (restarts if already playing)
-#   clipboard-speech pause   toggle pause / resume
-#   clipboard-speech stop    cancel playback and free the audio device
-#   clipboard-speech usage   print credit, month spend and characters synthesized
-#   clipboard-speech state   JSON snapshot for the bar panel (settings, voices, quota)
-#   clipboard-speech set     change one setting: set {summary|speed|voice} <value>
+#   clipboard-speech speak          speak the clipboard (restarts if already playing)
+#   clipboard-speech pause          toggle pause / resume
+#   clipboard-speech stop           cancel playback and free the audio device
+#   clipboard-speech usage          print credit, month spend and characters synthesized
+#   clipboard-speech state          JSON snapshot for the bar panel (settings, voices, quota)
+#   clipboard-speech voices [loc]   voice ids and names, optionally of one language
+#   clipboard-speech set {summary|speed|voice} <value>   change one setting
+#   clipboard-speech set-token      read a token from stdin, validate it, save it (mode 600)
+#   clipboard-speech keys           the chords currently bound in bindings.lua
+#   clipboard-speech set-key {speak|pause} <chord>       rewrite that bind and reload Hyprland
 #
 # Audio is synthesized in streaming mode and played while it arrives, so speech
 # starts in well under a second. Configuration lives in ./config.sh
 # (see config.example.sh); a token in ./.env.local is loaded too.
+# Install or update everything with ./install.sh.
 
 set -uo pipefail
 
@@ -65,7 +70,7 @@ TIMING="${TIMING:-0}"                          # 1 = report how long synthesis t
 NOTIFY_ID="${NOTIFY_ID:-4711}"                  # stable id: each message replaces the previous bubble
 NOTIFY_ICON="${NOTIFY_ICON:-audio-volume-high}"
 NOTIFY_TIMEOUT="${NOTIFY_TIMEOUT:-4000}"        # ms the bubble stays on screen
-APP_NAME="${APP_NAME:-ClipboardSpeech}"         # display name; the folder keeps its own name
+APP_NAME="${APP_NAME:-Clipboard Speech}"         # display name; the folder keeps its own name
 BAR_CELLS="${BAR_CELLS:-8}"                     # progress bar width in cells
 BAR_FILLED="${BAR_FILLED:-●}"
 BAR_EMPTY="${BAR_EMPTY:-○}"
@@ -829,10 +834,10 @@ case "${1:-speak}" in
     keys) cmd_keys ;;
     set-key) cmd_set_key "${2:-}" "${3:-}" ;;
     -h | --help | help)
-        sed -n '2,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+        sed -n '2,19p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
         ;;
     *)
-        printf 'Uso: %s {speak|pause|stop|usage|state|voices|set|set-token}\n' "${0##*/}" >&2
+        printf 'Uso: %s {speak|pause|stop|usage|state|voices|set|set-token|keys|set-key}\n' "${0##*/}" >&2
         exit 2
         ;;
 esac

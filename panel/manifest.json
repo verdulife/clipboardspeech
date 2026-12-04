@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "id": "clipboardspeech.panel",
-  "name": "ClipboardSpeech",
+  "name": "Clipboard Speech",
   "version": "1.0.0",
-  "description": "ClipboardSpeech settings in the Omarchy bar: summary, speed and voice.",
+  "description": "Clipboard Speech settings in the Omarchy bar: summary, speed and voice.",
   "kinds": [
     "bar-widget"
   ],
@@ -11,8 +11,8 @@
     "barWidget": "Panel.qml"
   },
   "barWidget": {
-    "displayName": "ClipboardSpeech",
-    "description": "Read ClipboardSpeech's settings, change summary, speed and voice, and see the remaining quota.",
+    "displayName": "Clipboard Speech",
+    "description": "Read Clipboard Speech's settings, change summary, speed and voice, and see the remaining quota.",
     "category": "Audio",
     "allowMultiple": false,
     "defaults": {
@@ -28,6 +28,6 @@
     ],
     "defaultSection": "right"
   },
-  "author": "ClipboardSpeech",
+  "author": "Clipboard Speech",
   "license": "MIT"
 }
