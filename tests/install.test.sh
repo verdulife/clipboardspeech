@@ -59,8 +59,13 @@ EOF
 #!/bin/sh
 printf '%s\n' "\$*" >> "$dir/../hyprctl.log"
 case "\$1" in
-    reload) [ -e "$dir/../reload-fails" ] && exit 1 ;;
-    configerrors) cat "$dir/../configerrors" 2>/dev/null ;;
+    reload) [ -e "$dir/../reload-fails" ] && exit 1; : > "$dir/../reloaded" ;;
+    configerrors)
+        # Errors already there before the run, then the ones this run could introduce: the run
+        # reads the first set as its baseline and may only blame the second on itself.
+        cat "$dir/../configerrors-before" 2>/dev/null
+        [ -e "$dir/../reloaded" ] && cat "$dir/../configerrors" 2>/dev/null
+        exit 0 ;;
 esac
 exit 0
 EOF
@@ -96,8 +101,12 @@ new_sandbox() {  # $1 = case name; sets SB
 }
 
 run_install() {  # $1 = minbin dir, rest = args. SB_TOKEN goes in the environment, never in argv.
+    # Both target paths are pinned to the sandbox: a parent shell that exports either one would
+    # otherwise send the run at the real user config, outside the sandbox this suite owns.
     local bin="$1"; shift
     PATH="$bin" HOME="$SB/home" XDG_CACHE_HOME="$SB/home/.cache" XDG_RUNTIME_DIR="$SB/run" \
+        HYPR_BINDINGS_FILE="$SB/home/.config/hypr/bindings.lua" \
+        OMARCHY_PLUGINS_DIR="$SB/home/.config/omarchy/plugins" \
         SPEECHIFY_TOKEN="${SB_TOKEN:-}" "$SB/install.sh" "$@"
 }
 
@@ -246,6 +255,13 @@ no_  "config errors abort the run"     "$rc"
 has_ "config errors are reported"     "$out" "restored to its previous content"
 eq   "bindings restored byte for byte" "$(sha256sum "$SB/home/.config/hypr/bindings.lua" | cut -d' ' -f1)" "$before"
 eq   "no bind left behind"            "$(count_bind speak)" "0"
+# The baseline was empty: this error is the one the run introduced, so it must still roll back.
+if [ -e "$SB/configerrors-before" ]; then
+    fail "the introduced-error case had a baseline"
+else
+    pass "the introduced-error case starts from an empty baseline"
+fi
+eq   "the error appeared only after the reload" "$( [ -e "$SB/reloaded" ] && echo yes || echo no )" "yes"
 if [ -e "$SB/home/.config/hypr/bindings.lua.clipboard-speech.bak" ]; then
     fail "backup file left behind"
 else
@@ -512,6 +528,8 @@ mkdir -p "$plugins/clipboardspeech-panel"
 printf 'x\n' > "$plugins/clipboardspeech-panel/PREVIOUS.md"
 touch "$SB/validate-sleeps"
 PATH="$SB/bin" HOME="$SB/home" XDG_CACHE_HOME="$SB/home/.cache" XDG_RUNTIME_DIR="$SB/run" \
+    HYPR_BINDINGS_FILE="$SB/home/.config/hypr/bindings.lua" \
+    OMARCHY_PLUGINS_DIR="$SB/home/.config/omarchy/plugins" \
     SPEECHIFY_TOKEN=sk_test "$SB/install.sh" > "$SB/term.out" 2>&1 </dev/null &
 pid=$!
 n=0
@@ -637,6 +655,60 @@ eq   "install without hyprctl exits 0"            "$rc" "0"
 has_ "install without hyprctl writes the speak bind" "$(bindings)" "'$SB/clipboard-speech' speak"
 has_ "install without hyprctl leaves the reload pending" "$out" \
      "reload Hyprland from a Hyprland session: hyprctl reload"
+
+# ------------------------------------------------------------------ AM: a helper is not our bind
+# Only an `o.bind(...)` line can be ours: unrelated Lua whose third quoted argument happens to name
+# this CLI and action must stay byte-identical, and our bind is appended separately.
+new_sandbox helperbind
+hfile="$SB/home/.config/hypr/bindings.lua"
+printf '%s\n' 'o.bind("ALT + G", "Terminal", "kitty")' \
+    "local helpers = { key = \"speak\", label = \"Speak clipboard\", cmd = \"'$SB/clipboard-speech' speak\" }" > "$hfile"
+helper_line="$(sed -n 2p "$hfile")"
+out="$(SB_TOKEN=sk_test run_install "$SB/bin" 2>&1)"; rc=$?
+eq   "helper-call install exits 0"               "$rc" "0"
+eq   "the helper line is byte-identical"          "$(sed -n 2p "$hfile")" "$helper_line"
+eq   "the helper line is still the only one"      "$(grep -cF 'local helpers = {' "$hfile")" "1"
+eq   "our bind is appended on its own line"       "$(grep -cF "o.bind(\"ALT + X\", \"Speak clipboard\", \"'$SB/clipboard-speech' speak\")" "$hfile")" "1"
+no_has "the helper is never reported bound"     "$out" "already bound"
+
+# ------------------------------------------------------------------ AN: a pre-existing config error
+# Hyprland already had an unrelated error before the run: the appended binds parse cleanly, so the
+# install succeeds and the warning says the errors predate it and are not from this change.
+new_sandbox preexistingerrors
+printf 'err: unrelated.lua:7: bad symbol\n' > "$SB/configerrors-before"
+before_lines="$(wc -l < "$SB/home/.config/hypr/bindings.lua")"
+out="$(SB_TOKEN=sk_test run_install "$SB/bin" 2>&1)"; rc=$?
+eq   "a pre-existing config error does not block the install" "$rc" "0"
+has_ "the pre-existing error is reported"       "$out" "already there before this change"
+has_ "the pre-existing error is not blamed on us" "$out" "not from the new binds"
+no_has "the pre-existing error is not a rollback" "$out" "restored to its previous content"
+eq   "the new speak bind is kept"                "$(count_bind speak)" "1"
+eq   "the new pause bind is kept"                "$(count_bind pause)" "1"
+eq   "both binds were written"                    "$(wc -l < "$SB/home/.config/hypr/bindings.lua")" "$((before_lines + 2))"
+
+# ------------------------------------------------------------------ AO: the suite cannot leave the sandbox
+# A parent shell exporting either target variable must not send the run at real user paths.
+new_sandbox hermetic
+decoy="$WORK/decoy"
+mkdir -p "$decoy"
+printf 'o.bind("ALT + K", "Terminal", "kitty")\n' > "$decoy/bindings.lua"
+decoy_before="$(sha256sum "$decoy/bindings.lua" | cut -d' ' -f1)"
+export HYPR_BINDINGS_FILE="$decoy/bindings.lua" OMARCHY_PLUGINS_DIR="$decoy/plugins"
+out="$(SB_TOKEN=sk_test run_install "$SB/bin" 2>&1)"; rc=$?
+unset HYPR_BINDINGS_FILE OMARCHY_PLUGINS_DIR
+eq   "exported target paths do not change the exit code" "$rc" "0"
+has_ "the sandbox bindings got the speak bind"  "$(bindings)" "'$SB/clipboard-speech' speak"
+eq   "the decoy bindings are untouched"          "$(sha256sum "$decoy/bindings.lua" | cut -d' ' -f1)" "$decoy_before"
+if [ -e "$decoy/plugins/clipboardspeech-panel" ]; then
+    fail "the panel went to the exported OMARCHY_PLUGINS_DIR"
+else
+    pass "the exported plugins dir stays empty"
+fi
+if [ -d "$SB/home/.config/omarchy/plugins/clipboardspeech-panel" ]; then
+    pass "the panel landed in the sandbox"
+else
+    fail "the panel did not land in the sandbox"
+fi
 
 # ------------------------------------------------------------------ report
 printf '\n'

@@ -283,14 +283,17 @@ active_lines() {  # only the original lines that are active code: no --[[ ]] blo
         { if (code($0) !~ /[^[:space:]]/) next; print }
     ' "$BINDINGS_FILE" 2>/dev/null
 }
-bind_lines_for() {  # active lines whose parsed command field binds exactly $1; never a text match
-    # Ownership is decided by the parsed third argument, not by grepping the raw line: a trailing
-    # comment, a label or a wrapper that merely mentions the CLI is not a bind of ours. The line is
-    # read with the same style-aware scanner the rewrite uses, so both steps agree on the fields.
+bind_lines_for() {  # active `o.bind(...)` lines whose parsed command field binds exactly $1
+    # Ownership needs both halves. The line must be one of our o.bind(...) calls, and the third
+    # argument must run this CLI for that action: a helper, a table entry or any other Lua whose
+    # text merely names the CLI is not ours to rewrite, and repointing it would destroy unrelated
+    # config. Only the parsed field decides, never a grep, and the legacy bare form still matches.
     [ -f "$BINDINGS_FILE" ] || return 0
-    local line
+    local line code
     while IFS= read -r line; do
         [ -n "$line" ] || continue
+        code="${line#"${line%%[![:space:]]*}"}"   # leading blanks are not a different construct
+        case "$code" in o.bind\(*) ;; *) continue ;; esac
         owns_action "$(quoted_field "$line" 3)" "$1" && printf '%s\n' "$line"
     done <<< "$(active_lines)"
     return 0    # the loop's last test is not this function's answer: a caller pipes the output
@@ -332,6 +335,14 @@ owns_action() {  # $1=command field $2=action; true only when that field runs th
         \'*\') exe="${exe#\'}"; exe="${exe%\'}"; exe="${exe//\\\'/\'}" ;;
     esac
     [ "${exe##*[/\\]}" = "clipboard-speech" ]
+}
+new_error_lines() {  # $1=baseline output $2=output after the change; lines the baseline did not report
+    # Sets of non-empty lines, never counts: the same pre-existing error may survive the reload.
+    local line
+    while IFS= read -r line; do
+        [ -n "${line//[[:space:]]/}" ] || continue
+        printf '%s\n' "$1" | grep -qxF -- "$line" || printf '%s\n' "$line"
+    done <<< "$2"
 }
 repoint_line() {  # $1=old line $2=replacement; rewrites $WORK
     # 0 = replaced, 2 = the line is already gone, 1 = still there (awk could not match it).
@@ -434,6 +445,13 @@ if [ "$DO_KEYS" -eq 1 ]; then
         fi
 
         if [ "$changed" -eq 1 ] && [ "$DRY_RUN" -eq 0 ]; then
+            # What Hyprland already complained about, read once before the file changes: a machine
+            # with a pre-existing error must stay installable, and that error is never blamed on us.
+            pre_errors=""
+            pre_rc=0
+            if command -v hyprctl >/dev/null 2>&1; then
+                pre_errors="$(hyprctl configerrors 2>/dev/null)" || pre_rc=$?
+            fi
             # One rename, never a redirect: a signal cannot truncate the file it replaces.
             mv -f -- "$WORK" "$BINDINGS_TARGET" || die "cannot replace $BINDINGS_TARGET"
             WORK=""
@@ -454,7 +472,12 @@ if [ "$DO_KEYS" -eq 1 ]; then
                     BINDINGS_PENDING=0
                     warn "hyprctl configerrors failed (exit $errors_rc): the new binds were not verified"
                     PENDING+=("reload Hyprland from a Hyprland session, then check: hyprctl configerrors")
-                elif [ -n "$errs" ]; then
+                elif [ "$pre_rc" -ne 0 ]; then
+                    # No baseline either, so nothing can be attributed: keep the binds, stay pending.
+                    BINDINGS_PENDING=0
+                    warn "hyprctl configerrors failed before the change: the new binds were not verified"
+                    PENDING+=("reload Hyprland from a Hyprland session, then check: hyprctl configerrors")
+                elif [ -n "$(new_error_lines "$pre_errors" "$errs")" ]; then
                     if restore_bindings; then
                         BINDINGS_PENDING=0
                         hyprctl reload >/dev/null 2>&1
@@ -464,6 +487,11 @@ $errs"
                     # BINDINGS_PENDING stays set: the cleanup retries the restore and keeps the
                     # snapshot when it fails, so the only copy of the old content is never deleted.
                     die "hyprctl reported config errors and $BINDINGS_FILE could not be rewritten; the previous content is at $SNAPSHOT:
+$errs"
+                elif [ -n "$errs" ]; then
+                    # The same errors were there before the append: our change is clean, so it stays.
+                    BINDINGS_PENDING=0
+                    warn "these Hyprland config errors were already there before this change and are not from the new binds:
 $errs"
                 else
                     # Only with a clean parse is the new content the accepted one.

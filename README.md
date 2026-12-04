@@ -57,9 +57,9 @@ each, so read them as estimates (`≈`):
 
 | Copied | Spoken after summarising | Saved |
 |---|---|---|
-| 1,700 | ≈1,190 | ≈ −30 % |
-| 2,000 | ≈1,350 | ≈ −32 % |
-| 3,000 | ≈1,460 | ≈ −51 % |
+| 1,700 | ≈1,190 | ≈30 % |
+| 2,000 | ≈1,350 | ≈32 % |
+| 3,000 | ≈1,460 | ≈51 % |
 
 ```mermaid
 pie showData
