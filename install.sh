@@ -48,6 +48,14 @@ would() { printf '  %swould%s %s\n' "$DIM" "$R" "$*"; }
 
 usage() { sed -n '2,18p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 usage_error() { printf '%s\n\n' "$1" >&2; usage >&2; exit 2; }
+unknown_arg() {  # $1=raw argument; the flag name only, never the value after `=`
+    # `--token=sk_live_...` is a real secret someone still types: echoing it would print it to the
+    # terminal and to every log of the session. A positional argument gets a generic label.
+    case "$1" in
+        -*)  printf '%s' "${1%%=*}" ;;
+        *)   printf 'a positional argument' ;;
+    esac
+}
 need_value() {  # $1=option $2=its value: missing, empty or flag-like values are a usage error
     [ -n "${2:-}" ] && [ "${2#--}" = "$2" ] \
         || usage_error "$1 needs a value (not empty, not another --option)"
@@ -101,7 +109,10 @@ cleanup() {
         PANEL_STAGING=""
     fi
     if [ -n "${PANEL_BACKUP:-}" ] && [ -e "$PANEL_BACKUP" ]; then
-        if [ "${PANEL_COMMITTED:-0}" -eq 0 ] && [ ! -e "$PLUGIN_DIR" ]; then
+        if [ "${PANEL_COMMITTED:-0}" -eq 0 ]; then
+            # The rename may already have put the unvalidated panel at $PLUGIN_DIR: it goes away
+            # too, or the user is left with a panel the shell refuses and no previous one.
+            [ -e "$PLUGIN_DIR" ] && rm -rf -- "$PLUGIN_DIR"
             if mv -- "$PANEL_BACKUP" "$PLUGIN_DIR"; then
                 warn "interrupted mid-swap; the previous panel was restored"
             else
@@ -130,7 +141,7 @@ while [ $# -gt 0 ]; do
         --section)    need_value "$1" "${2:-}"; SECTION="$2"; shift ;;
         --section=*)  SECTION="${1#*=}"; need_value "--section" "$SECTION" ;;
         -h|--help)    usage; exit 0 ;;
-        *)            usage_error "unknown argument: $1" ;;
+        *)            usage_error "unknown argument: $(unknown_arg "$1")" ;;
     esac
     shift
 done
@@ -238,14 +249,43 @@ lua_path() {  # $1=path; escaped to sit inside a double-quoted Lua string (\\ an
     local s="${1//\\/\\\\}"
     printf '%s' "${s//\"/\\\"}"
 }
-lua_bind() {  # $1=chord $2=label $3=action; one o.bind line pointing at this checkout
-    printf 'o.bind("%s", "%s", "%s %s")' "$1" "$2" "$ESCAPED_CLI" "$3"
+shell_word() {  # $1=word; one POSIX single-quoted word, so `sh -c` sees the path verbatim
+    local s="${1//\'/\'\\\'\'}"
+    printf "'%s'" "$s"
 }
-# Escaped once: the line emitted and the line compared against must be the same text.
-ESCAPED_CLI="$(lua_path "$CLI")"
+lua_bind() {  # $1=chord $2=label $3=action; one o.bind line pointing at this checkout
+    printf 'o.bind("%s", "%s", "%s %s")' \
+        "$(lua_path "$1")" "$(lua_path "$2")" "$ESCAPED_CLI" "$3"
+}
+# Escaped once: the line emitted and the line compared against must be the same text. The command
+# word is quoted for the shell Hyprland runs it in, so a path with a space still starts the CLI.
+ESCAPED_CLI="$(lua_path "$(shell_word "$CLI")")"
+active_lines() {  # only the original lines that are active code: no --[[ ]] block, no -- comment
+    # A bind inside a block comment is not a bind: counting it would hide the missing chord.
+    awk '
+        function code(line,   out, pos, n, found, rest) {
+            out = ""; n = length(line); pos = 1
+            while (pos <= n) {
+                if (inblock) {
+                    found = index(substr(line, pos), "]]")
+                    if (found == 0) return out
+                    pos = pos + found + 1; inblock = 0; continue
+                }
+                found = index(substr(line, pos), "--")
+                if (found == 0) return out substr(line, pos)
+                out = out substr(line, pos, found - 1)
+                rest = substr(line, pos + found + 1)
+                if (substr(rest, 1, 2) == "[[") { inblock = 1; pos = pos + found + 3; continue }
+                return out                              # a plain -- comment ends the code of the line
+            }
+            return out
+        }
+        { if (code($0) !~ /[^[:space:]]/) next; print }
+    ' "$BINDINGS_FILE" 2>/dev/null
+}
 bind_lines_for() {  # every line that actively binds $1, either quote style; a comment is not a bind
     [ -f "$BINDINGS_FILE" ] || return 0
-    grep -E "clipboard-speech ${1}[\"']" "$BINDINGS_FILE" 2>/dev/null | grep -vE '^[[:space:]]*--'
+    active_lines | grep -E "clipboard-speech'? ${1}[\"']"
 }
 count_binds_for() {  # how many active lines bind $1, either quote style; always prints a number
     [ -f "$BINDINGS_FILE" ] || { printf '0'; return 0; }
@@ -253,20 +293,22 @@ count_binds_for() {  # how many active lines bind $1, either quote style; always
     n="$(bind_lines_for "$1" | grep -c .)" || n=0
     printf '%s' "${n:-0}"
 }
-quoted_field() {  # $1=line $2=index of the quoted string (1-based); tries " first, then '
-    # A backslash escapes the next character, so an escaped quote inside the path (a checkout whose
-    # name holds a `"`) does not end the field; the escape is kept, matching the emitted text.
+quoted_field() {  # $1=line $2=index of the quoted span (1-based); each span keeps its own style
+    # One left-to-right scan: a span opens on " or ' and closes on that same character, so a line
+    # mixing styles -- o.bind('A', "B", 'C') -- yields A, B, C instead of B, C, "". A backslash
+    # escapes the next character, so an escaped quote inside the path (a checkout whose name holds
+    # a `"`) does not end the field; the escape is kept, matching the emitted text.
     printf '%s' "$1" | awk -v n="$2" '
-        function field(q,   c, i, s, inq, ch, esc) {
-            c = 0; s = ""; inq = 0; esc = 0
-            for (i = 1; i <= length($0); i++) { ch = substr($0, i, 1)
-                if (esc) { esc = 0; if (inq) s = s ch; continue }
-                if (ch == "\\") { esc = 1; if (inq) s = s ch; continue }
-                if (ch == q) { if (inq) { c++; if (c == n) return s; s = ""; inq = 0 } else inq = 1 }
-                else if (inq) s = s ch }
-            return ""
-        }
-        { v = field("\""); if (v == "") v = field("\047"); print v }'
+        { c = 0; s = ""; inq = 0; q = ""; esc = 0
+          for (i = 1; i <= length($0); i++) { ch = substr($0, i, 1)
+              if (esc) { esc = 0; if (inq) s = s ch; continue }
+              if (ch == "\\") { esc = 1; if (inq) s = s ch; continue }
+              if (inq) {
+                  if (ch == q) { c++; if (c == n) { print s; exit } s = ""; inq = 0 }
+                  else s = s ch
+              } else if (ch == "\"" || ch == "\047") { inq = 1; q = ch }
+          }
+        }'
 }
 repoint_line() {  # $1=old line $2=replacement; rewrites $WORK
     # 0 = replaced, 2 = the line is already gone, 1 = still there (awk could not match it).

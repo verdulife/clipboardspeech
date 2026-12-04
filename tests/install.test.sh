@@ -68,7 +68,9 @@ EOF
 #!/bin/sh
 printf '%s\n' "\$*" >> "$dir/../omarchy.log"
 case "\$1 \$2" in
-    "plugin validate") [ -e "$dir/../validate-fails" ] && exit 1 ;;
+    "plugin validate")
+        [ -e "$dir/../validate-sleeps" ] && sleep 3
+        [ -e "$dir/../validate-fails" ] && exit 1 ;;
 esac
 exit 0
 EOF
@@ -100,10 +102,31 @@ run_install() {  # $1 = minbin dir, rest = args. SB_TOKEN goes in the environmen
 }
 
 bindings() { cat "$SB/home/.config/hypr/bindings.lua"; }
-count_bind() { grep -cF "clipboard-speech $1\"" "$SB/home/.config/hypr/bindings.lua" 2>/dev/null || true; }
-count_bind_any() { grep -cE "clipboard-speech $1[\"']" "$SB/home/.config/hypr/bindings.lua" 2>/dev/null || true; }
-count_bind_active() { grep -vE '^[[:space:]]*--' "$SB/home/.config/hypr/bindings.lua" 2>/dev/null \
-    | grep -cF "clipboard-speech $1\"" || true; }
+count_bind() { grep -cE "clipboard-speech'? $1[\"']" "$SB/home/.config/hypr/bindings.lua" 2>/dev/null || true; }
+count_bind_any() { grep -cE "clipboard-speech'? $1[\"']" "$SB/home/.config/hypr/bindings.lua" 2>/dev/null || true; }
+active_bindings() {  # only the lines that are active code: no --[[ ]] block, no -- comment
+    awk '
+        function code(line,   out, pos, n, found, rest) {
+            out = ""; n = length(line); pos = 1
+            while (pos <= n) {
+                if (inblock) {
+                    found = index(substr(line, pos), "]]")
+                    if (found == 0) return out
+                    pos = pos + found + 1; inblock = 0; continue
+                }
+                found = index(substr(line, pos), "--")
+                if (found == 0) return out substr(line, pos)
+                out = out substr(line, pos, found - 1)
+                rest = substr(line, pos + found + 1)
+                if (substr(rest, 1, 2) == "[[") { inblock = 1; pos = pos + found + 3; continue }
+                return out
+            }
+            return out
+        }
+        { if (code($0) !~ /[^[:space:]]/) next; print }
+    ' "$SB/home/.config/hypr/bindings.lua" 2>/dev/null
+}
+count_bind_active() { active_bindings | grep -cE "clipboard-speech'? $1[\"']" || true; }
 temps_beside_bindings() { find "$SB/home/.config/hypr" -maxdepth 1 -name "$1" | wc -l; }
 
 # ------------------------------------------------------------------ A: dry run
@@ -130,8 +153,8 @@ eq   ".env.local mode 600"               "$(stat -c '%a' "$SB/.env.local")" "600
 has_ ".env.local holds the token"        "$(cat "$SB/.env.local")" "SPEECHIFY_TOKEN=sk_test"
 eq   "one speak bind"                    "$(count_bind speak)" "1"
 eq   "one pause bind"                    "$(count_bind pause)" "1"
-has_ "speak bind points at this checkout" "$(bindings)" "$SB/clipboard-speech speak"
-has_ "pause bind points at this checkout" "$(bindings)" "$SB/clipboard-speech pause"
+has_ "speak bind points at this checkout" "$(bindings)" "'$SB/clipboard-speech' speak"
+has_ "pause bind points at this checkout" "$(bindings)" "'$SB/clipboard-speech' pause"
 if [ -d "$SB/home/.config/omarchy/plugins/clipboardspeech-panel/panel" ]; then
     fail "panel copy nested inside itself"
 else
@@ -243,7 +266,7 @@ spaced="$WORK/with space"
 cp -a "$SB" "$spaced"
 SB="$spaced"
 SB_TOKEN=sk_test run_install "$SB/bin" >/dev/null 2>&1
-has_ "bind path keeps spaces"        "$(bindings)" "$SB/clipboard-speech speak"
+has_ "bind path keeps spaces"        "$(bindings)" "'$SB/clipboard-speech' speak"
 eq   "manifest path keeps spaces"    "$(jq -r '.barWidget.defaults.scriptPath' "$SB/home/.config/omarchy/plugins/clipboardspeech-panel/manifest.json")" "$SB/clipboard-speech"
 
 # ------------------------------------------------------------------ L: stale panel file
@@ -268,7 +291,7 @@ printf 'o.bind("ALT + X", "Speak clipboard", "/old/checkout/clipboard-speech spe
     > "$SB/home/.config/hypr/bindings.lua"
 out="$(SB_TOKEN=sk_test run_install "$SB/bin" 2>&1)"; rc=$?
 eq   "stale bind install exits 0"          "$rc" "0"
-has_ "stale bind is repointed"              "$(bindings)" "$SB/clipboard-speech speak"
+has_ "stale bind is repointed"              "$(bindings)" "'$SB/clipboard-speech' speak"
 has_ "repointing is reported"               "$out" "repointed speak"
 eq   "stale bind chord is preserved"      "$(grep -c 'o.bind("ALT + X"' "$SB/home/.config/hypr/bindings.lua")" "1"
 eq   "stale bind not duplicated"           "$(count_bind speak)" "1"
@@ -295,7 +318,7 @@ printf 'o.bind("ALT + X", "Speak clipboard", "/old/checkout/clipboard-speech spe
     > "$SB/home/.config/hypr/bindings.lua"
 SB_TOKEN=sk_test run_install "$SB/bin" >/dev/null 2>&1
 tmpfile="$WORK/dupbind.out"; bindings > "$tmpfile"
-eq   "both duplicated stale binds repointed" "$(grep -cF "$SB/clipboard-speech speak" "$tmpfile")" "2"
+eq   "both duplicated stale binds repointed" "$(grep -cF "'$SB/clipboard-speech' speak" "$tmpfile")" "2"
 eq   "no stale path left behind"             "$(grep -cF '/old/checkout' "$tmpfile")" "0"
 eq   "chord preserved on both"                "$(grep -cF 'o.bind("ALT + X", "Speak clipboard"' "$tmpfile")" "2"
 
@@ -313,8 +336,8 @@ if [ -L "$SB/home/.config/hypr/bindings.lua" ]; then
 else
     fail "bindings.lua was replaced by a regular file"
 fi
-has_ "the symlink target got the speak bind" "$(cat "$real")" "$SB/clipboard-speech speak"
-has_ "the symlink target got the pause bind" "$(cat "$real")" "$SB/clipboard-speech pause"
+has_ "the symlink target got the speak bind" "$(cat "$real")" "'$SB/clipboard-speech' speak"
+has_ "the symlink target got the pause bind" "$(cat "$real")" "'$SB/clipboard-speech' pause"
 eq   "no temp file next to the symlink target" "$(temps_beside_bindings '.clipboard-speech.*')" "0"
 
 # ------------------------------------------------------------------ R: single-quoted stale bind
@@ -325,7 +348,7 @@ printf '%s\n' "o.bind('ALT + X', 'Speak clipboard', '/old/x/clipboard-speech spe
 out="$(SB_TOKEN=sk_test run_install "$SB/bin" 2>&1)"; rc=$?
 eq   "single-quoted bind install exits 0" "$rc" "0"
 eq   "single-quoted bind is not duplicated" "$(count_bind_any speak)" "1"
-has_ "single-quoted bind is repointed"    "$(bindings)" "$SB/clipboard-speech speak"
+has_ "single-quoted bind is repointed"    "$(bindings)" "'$SB/clipboard-speech' speak"
 eq   "no stale single-quoted path"        "$(grep -cF '/old/x' "$SB/home/.config/hypr/bindings.lua")" "0"
 eq   "single-quoted chord preserved"      "$(grep -cF 'ALT + X' "$SB/home/.config/hypr/bindings.lua")" "1"
 
@@ -347,7 +370,7 @@ printf '%s\n' 'o.bind("ALT + X", "Speak clipboard", "C:\old\checkout\clipboard-s
     > "$SB/home/.config/hypr/bindings.lua"
 out="$(SB_TOKEN=sk_test run_install "$SB/bin" 2>&1)"; rc=$?
 eq   "backslash bind install exits 0"   "$rc" "0"
-has_ "backslash bind is repointed"      "$(bindings)" "$SB/clipboard-speech speak"
+has_ "backslash bind is repointed"      "$(bindings)" "'$SB/clipboard-speech' speak"
 eq   "backslash path gone"               "$(grep -cF 'C:\old' "$SB/home/.config/hypr/bindings.lua")" "0"
 has_ "backslash repoint is reported"    "$out" "repointed speak"
 eq   "one bind after the backslash repoint" "$(count_bind_any speak)" "1"
@@ -422,7 +445,7 @@ quoted="$WORK/quote\"dir"
 cp -a "$SB" "$quoted" && SB="$quoted"
 out="$(SB_TOKEN=sk_test run_install "$SB/bin" 2>&1)"; rc=$?
 eq   "quoted-path install exits 0"           "$rc" "0"
-has_ "the quote is escaped in the bind"      "$(bindings)" 'quote\"dir/clipboard-speech speak")'
+has_ "the quote is escaped in the bind"      "$(bindings)" "quote\\\"dir/clipboard-speech' speak"
 eq   "the raw quote is not emitted"           "$(grep -cF 'quote"dir/clipboard-speech speak' "$SB/home/.config/hypr/bindings.lua")" "0"
 eq   "every bind line keeps its quotes balanced" \
      "$(awk '{ n = 0; for (i = 1; i <= length($0); i++) { c = substr($0, i, 1)
@@ -467,6 +490,96 @@ has_ "failed reload warns"                   "$out" "hyprctl reload failed"
 no_has "failed reload never claims success"  "$out" "reloaded without config errors"
 has_ "failed reload stays pending"           "$out" "reload Hyprland from a Hyprland session"
 eq   "failed reload still wrote the bind"     "$(count_bind speak)" "1"
+
+# ------------------------------------------------------------------ AD: an unknown argument is never echoed
+# `--token=sk_live_...` is what someone still types after the flag was removed: the value is a
+# secret, so the message names the flag and never the part after `=`.
+new_sandbox unknownecho
+out="$(run_install "$SB/bin" --token=sk_secret_value 2>&1)"; rc=$?
+eq   "unknown argument exits 2"                     "$rc" "2"
+has_ "unknown argument names the flag"              "$out" "unknown argument: --token"
+no_has "unknown argument never echoes the value"    "$out" "sk_secret_value"
+out="$(run_install "$SB/bin" leftovers 2>&1)"; rc=$?
+eq   "a positional argument exits 2"                 "$rc" "2"
+has_ "a positional argument is labelled, not quoted" "$out" "unknown argument: a positional argument"
+
+# ------------------------------------------------------------------ AE: a signal during panel validation
+# Between the rename and a passing validate the new panel sits at PLUGIN_DIR unvalidated and the
+# old one only in the backup: the cleanup must put the old one back, not delete both.
+new_sandbox paneltrap
+plugins="$SB/home/.config/omarchy/plugins"
+mkdir -p "$plugins/clipboardspeech-panel"
+printf 'x\n' > "$plugins/clipboardspeech-panel/PREVIOUS.md"
+touch "$SB/validate-sleeps"
+PATH="$SB/bin" HOME="$SB/home" XDG_CACHE_HOME="$SB/home/.cache" XDG_RUNTIME_DIR="$SB/run" \
+    SPEECHIFY_TOKEN=sk_test "$SB/install.sh" > "$SB/term.out" 2>&1 </dev/null &
+pid=$!
+n=0
+while [ ! -e "$plugins/clipboardspeech-panel/Panel.qml" ] && [ "$n" -lt 200 ]; do
+    sleep 0.05; n=$((n + 1))
+done
+kill -TERM "$pid" 2>/dev/null
+wait "$pid"; rc=$?
+no_  "a signal during validation exits non-zero"     "$rc"
+has_ "the interrupt is reported"                     "$(cat "$SB/term.out")" "the previous panel was restored"
+eq   "the previous panel is back with its marker"    "$(cat "$plugins/clipboardspeech-panel/PREVIOUS.md" 2>/dev/null)" "x"
+if [ -e "$plugins/clipboardspeech-panel/Panel.qml" ]; then
+    fail "the unvalidated panel was left in place"
+else
+    pass "the unvalidated panel was taken back out"
+fi
+if ls -d "$plugins"/.clipboardspeech-* >/dev/null 2>&1; then
+    fail "a panel backup or staging directory was left behind"
+else
+    pass "no panel backup or staging directory left behind"
+fi
+
+# ------------------------------------------------------------------ AF: a bind mixing quote styles
+# `o.bind('A', "B", 'C')` is valid Lua: each argument is read with its own quote style.
+new_sandbox mixedquote
+printf '%s\n' "o.bind('ALT + X', \"Speak clipboard\", '/old/x/clipboard-speech speak')" \
+    > "$SB/home/.config/hypr/bindings.lua"
+out="$(SB_TOKEN=sk_test run_install "$SB/bin" 2>&1)"; rc=$?
+eq   "mixed-quote bind install exits 0"          "$rc" "0"
+has_ "mixed-quote repoint is reported"           "$out" "repointed speak (ALT + X)"
+eq   "mixed-quote bind is not duplicated"        "$(count_bind_any speak)" "1"
+eq   "the real chord is preserved"               "$(grep -cF 'o.bind("ALT + X", "Speak clipboard"' "$SB/home/.config/hypr/bindings.lua")" "1"
+has_ "the real label is preserved"               "$(bindings)" '"Speak clipboard"'
+eq   "the stale path is gone"                    "$(grep -cF '/old/x' "$SB/home/.config/hypr/bindings.lua")" "0"
+
+# ------------------------------------------------------------------ AG: a bind inside a --[[ ]] block
+# A commented-out bind is not a bind: it must not count as found and must never be repointed.
+new_sandbox blockcomment
+blockfile="$SB/home/.config/hypr/bindings.lua"
+cat > "$blockfile" <<'LUA'
+--[[
+o.bind("ALT + X", "Speak clipboard", "/old/checkout/clipboard-speech speak")
+]]
+o.bind("ALT + G", "Terminal", "kitty")
+LUA
+out="$(SB_TOKEN=sk_test run_install "$SB/bin" 2>&1)"; rc=$?
+eq   "block-commented bind install exits 0"      "$rc" "0"
+eq   "the block is left untouched"               "$(sed -n '1,3p' "$blockfile")" \
+     '--[[
+o.bind("ALT + X", "Speak clipboard", "/old/checkout/clipboard-speech speak")
+]]'
+no_has "a block-commented bind is not reported bound" "$out" "already bound"
+eq   "one active speak bind exists"               "$(count_bind_active speak)" "1"
+eq   "one active pause bind exists"               "$(count_bind_active pause)" "1"
+
+# ------------------------------------------------------------------ AH: a path with a space is one word
+# The command word is single-quoted for the shell Hyprland runs, and the result stays idempotent.
+new_sandbox spaceword
+spacey="$WORK/with space/checkout"
+mkdir -p "$(dirname "$spacey")"
+cp -a "$SB" "$spacey" && SB="$spacey"
+out="$(SB_TOKEN=sk_test run_install "$SB/bin" 2>&1)"; rc=$?
+eq   "spaced-path install exits 0"               "$rc" "0"
+has_ "the command word is single-quoted"        "$(bindings)" "'$SB/clipboard-speech' speak"
+out="$(SB_TOKEN=sk_test run_install "$SB/bin" 2>&1)"; rc=$?
+eq   "second spaced-path run exits 0"            "$rc" "0"
+has_ "the quoted bind is reported bound"        "$out" "already bound"
+eq   "the quoted bind is not duplicated"        "$(count_bind speak)" "1"
 
 # ------------------------------------------------------------------ report
 printf '\n'
