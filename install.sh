@@ -232,7 +232,7 @@ case "$TOKEN_SOURCE" in
             ok "token validated and saved to .env.local (mode 600)"
         else
             warn "the token did not validate; not saved (check it at platform.speechify.ai)"
-            PENDING+=("retry the token: printf 'sk_...' | $CLI set-token")
+            PENDING+=("retry the token: $CLI set-token (paste it; read from stdin, never argv)")
         fi
         ;;
     file)
@@ -240,7 +240,7 @@ case "$TOKEN_SOURCE" in
         ;;
     *)
         warn "no token yet: everything else is installed, speech will answer 401"
-        PENDING+=("add the token: printf 'sk_...' | $CLI set-token")
+        PENDING+=("add the token: $CLI set-token (paste it; read from stdin, never argv)")
         ;;
 esac
 
@@ -283,11 +283,19 @@ active_lines() {  # only the original lines that are active code: no --[[ ]] blo
         { if (code($0) !~ /[^[:space:]]/) next; print }
     ' "$BINDINGS_FILE" 2>/dev/null
 }
-bind_lines_for() {  # every line that actively binds $1, either quote style; a comment is not a bind
+bind_lines_for() {  # active lines whose parsed command field binds exactly $1; never a text match
+    # Ownership is decided by the parsed third argument, not by grepping the raw line: a trailing
+    # comment, a label or a wrapper that merely mentions the CLI is not a bind of ours. The line is
+    # read with the same style-aware scanner the rewrite uses, so both steps agree on the fields.
     [ -f "$BINDINGS_FILE" ] || return 0
-    active_lines | grep -E "clipboard-speech'? ${1}[\"']"
+    local line
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        owns_action "$(quoted_field "$line" 3)" "$1" && printf '%s\n' "$line"
+    done <<< "$(active_lines)"
+    return 0    # the loop's last test is not this function's answer: a caller pipes the output
 }
-count_binds_for() {  # how many active lines bind $1, either quote style; always prints a number
+count_binds_for() {  # how many active lines parse as our bind of $1; always prints a number
     [ -f "$BINDINGS_FILE" ] || { printf '0'; return 0; }
     local n
     n="$(bind_lines_for "$1" | grep -c .)" || n=0
@@ -309,6 +317,21 @@ quoted_field() {  # $1=line $2=index of the quoted span (1-based); each span kee
               } else if (ch == "\"" || ch == "\047") { inq = 1; q = ch }
           }
         }'
+}
+owns_action() {  # $1=command field $2=action; true only when that field runs this CLI for $2
+    # The field is parsed, never grepped: its last whitespace-separated word must be exactly the
+    # action, and the executable word before it must end in `clipboard-speech` -- quoted for the
+    # shell, as lua_bind emits it, or the legacy bare form this project installed earlier. A wrapper
+    # called run-clipboard-speech, a label or a trailing comment therefore never matches.
+    local field="$1" action="$2" exe act
+    case "$field" in *[[:space:]]*) ;; *) return 1 ;; esac
+    act="${field##*[[:space:]]}"
+    [ "$act" = "$action" ] || return 1
+    exe="${field%[[:space:]]*}"
+    case "$exe" in           # one pair of POSIX single quotes around the command word
+        \'*\') exe="${exe#\'}"; exe="${exe%\'}"; exe="${exe//\\\'/\'}" ;;
+    esac
+    [ "${exe##*[/\\]}" = "clipboard-speech" ]
 }
 repoint_line() {  # $1=old line $2=replacement; rewrites $WORK
     # 0 = replaced, 2 = the line is already gone, 1 = still there (awk could not match it).
@@ -345,12 +368,18 @@ if [ "$DO_KEYS" -eq 1 ]; then
             BINDINGS_TARGET="$(readlink -f -- "$BINDINGS_FILE" 2>/dev/null)"
             [ -n "$BINDINGS_TARGET" ] || BINDINGS_TARGET="$BINDINGS_FILE"
             BINDINGS_DIR="$(dirname -- "$BINDINGS_TARGET")"
+            # A bindings file somebody made read-only is not ours to rewrite: say so before
+            # creating anything, instead of chmod-ing a copy and quietly dropping the protection.
+            [ -w "$BINDINGS_FILE" ] \
+                || die "$BINDINGS_FILE is not writable; make it writable and re-run (nothing was changed)"
             SNAPSHOT="$(mktemp "$BINDINGS_DIR/.clipboard-speech.snapshot.XXXXXX")" \
                 || die "cannot create a temporary file next to $BINDINGS_TARGET"
             WORK="$(mktemp "$BINDINGS_DIR/.clipboard-speech.work.XXXXXX")" \
                 || die "cannot create a temporary file next to $BINDINGS_TARGET"
             cp -p -- "$BINDINGS_FILE" "$SNAPSHOT" || die "cannot snapshot $BINDINGS_FILE"
             cp -p -- "$BINDINGS_FILE" "$WORK" || die "cannot copy $BINDINGS_FILE"
+            # cp -p also copies the mode: a copy that lost its write bit cannot be appended to.
+            chmod u+w -- "$WORK" || die "cannot make $WORK writable"
         fi
 
         changed=0
@@ -393,9 +422,13 @@ if [ "$DO_KEYS" -eq 1 ]; then
         done
 
         if [ -n "$append_block" ]; then
-            # Append without gluing onto a last line that lost its newline.
-            [ -z "$(tail -c1 "$WORK")" ] || printf '\n' >> "$WORK"
-            printf '%s' "$append_block" >> "$WORK"
+            # One checked append, without gluing onto a last line that lost its newline. A failing
+            # append is a hard failure: the unchanged copy must never be renamed over the target,
+            # and nothing may claim the binds were written. WORK is a copy, so the target is intact.
+            if ! { [ -z "$(tail -c1 "$WORK")" ] || printf '\n'; printf '%s' "$append_block"; } \
+                    >> "$WORK"; then
+                die "cannot append the bind(s) to $WORK; $BINDINGS_TARGET was left untouched"
+            fi
             changed=1
             ok "appended $(printf '%s' "$append_block" | wc -l) bind(s)"
         fi
@@ -438,8 +471,11 @@ $errs"
                     ok "Hyprland reloaded without config errors"
                 fi
             else
-                # No hyprctl here: nothing can parse the file, so there is no window to guard.
+                # No hyprctl here: nothing can parse the file, so there is no window to guard --
+                # but nothing reloaded them either, so the manual reload stays pending.
                 BINDINGS_PENDING=0
+                warn "hyprctl not found: the binds are written but nothing reloaded them"
+                PENDING+=("reload Hyprland from a Hyprland session: hyprctl reload")
             fi
         fi
 

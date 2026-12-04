@@ -82,8 +82,9 @@ history. A script that already holds the token in its environment can pass it th
 SPEECHIFY_TOKEN="$SK" ./install.sh
 ```
 
-Without a token the install still completes: the script lists
-`printf 'sk_...' | ./clipboard-speech set-token` as pending, and speech answers `401` until then.
+Without a token the install still completes: the script lists `./clipboard-speech set-token` as
+pending -- it reads the token from stdin, so it never reaches argv or the history -- and speech
+answers `401` until then.
 
 ## Step 5 — Install
 
@@ -146,7 +147,7 @@ The same five steps, by hand, if you want to see each one:
 | Step | Command | Result |
 |---|---|---|
 | Settings | `cp config.example.sh config.sh && chmod 600 config.sh` | defaults in place, token file private |
-| Token | `printf 'sk_...' \| ./clipboard-speech set-token` | validated, `.env.local` written mode `600` |
+| Token | `./clipboard-speech set-token` (paste the token, then Enter) | validated, `.env.local` written mode `600` |
 | Binds | add `o.bind("ALT + X", "Speak clipboard", "/abs/path/clipboard-speech speak")` and the same with `"ALT + C"`, `"Pause / resume speech"`, `... pause`, then `hyprctl reload` | `./clipboard-speech keys` lists both |
 | Panel | `mkdir -p ~/.config/omarchy/plugins && cp -a panel ~/.config/omarchy/plugins/clipboardspeech-panel` — if the target exists, remove it first, otherwise you get `clipboardspeech-panel/panel/` | `~/.config/omarchy/plugins/clipboardspeech-panel/manifest.json` exists |
 | Panel on | edit `barWidget.defaults.scriptPath` in that copied manifest to the absolute script path, then `omarchy plugin validate ~/.config/omarchy/plugins/clipboardspeech-panel && omarchy plugin enable clipboardspeech.panel --section tray && omarchy restart shell` | the icon appears in the bar |
@@ -154,8 +155,9 @@ The same five steps, by hand, if you want to see each one:
 ## Roll back
 
 ```bash
-# bindings: delete the two lines containing "clipboard-speech speak\"" and 'clipboard-speech pause"'
-sed -i '/clipboard-speech \(speak\|pause\)"/d' ~/.config/hypr/bindings.lua && hyprctl reload
+# bindings: delete the two binds that run this CLI, in the quoted and the legacy bare form; a
+# wrapper such as run-clipboard-speech is left alone
+sed -i "/[\"'/]clipboard-speech'\? \(speak\|pause\)\"/d" ~/.config/hypr/bindings.lua && hyprctl reload
 rm -rf ~/.config/omarchy/plugins/clipboardspeech-panel && omarchy restart shell
 rm -rf ~/.cache/clipboard-speech        # last audio, hash, quota, voice catalogue
 ```

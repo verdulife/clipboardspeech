@@ -581,6 +581,63 @@ eq   "second spaced-path run exits 0"            "$rc" "0"
 has_ "the quoted bind is reported bound"        "$out" "already bound"
 eq   "the quoted bind is not duplicated"        "$(count_bind speak)" "1"
 
+# ------------------------------------------------------------------ AI: a trailing comment is not a bind
+# Ownership comes from the parsed command field, never from the raw text: an unrelated line whose
+# trailing comment mentions the action must keep its own command, and our bind is still appended.
+new_sandbox trailingcomment
+tfile="$SB/home/.config/hypr/bindings.lua"
+printf '%s\n' \
+    'o.bind("ALT + G", "Terminal", "kitty") -- was: o.bind("ALT + X", "Speak clipboard", "/old/x/clipboard-speech speak")' \
+    "o.bind(\"ALT + X\", \"Speak clipboard\", \"'$SB/clipboard-speech' speak\") -- keep this comment" \
+    > "$tfile"
+out="$(SB_TOKEN=sk_test run_install "$SB/bin" 2>&1)"; rc=$?
+eq   "trailing-comment install exits 0"        "$rc" "0"
+eq   "the unrelated bind is byte-identical"    "$(sed -n 1p "$tfile")" \
+     'o.bind("ALT + G", "Terminal", "kitty") -- was: o.bind("ALT + X", "Speak clipboard", "/old/x/clipboard-speech speak")'
+eq   "our bind keeps its chord, label and comment" "$(sed -n 2p "$tfile")" \
+     "o.bind(\"ALT + X\", \"Speak clipboard\", \"'$SB/clipboard-speech' speak\") -- keep this comment"
+has_ "our bind is still reported bound"        "$out" "speak already bound to ALT + X"
+eq   "one bind points at this checkout"        "$(grep -cF "'$SB/clipboard-speech' speak" "$tfile")" "1"
+no_has "the trailing comment is not a second bind" "$out" "is bound"
+eq   "pause was appended once"                  "$(count_bind_active pause)" "1"
+
+# ------------------------------------------------------------------ AJ: a wrapper is not our bind
+# A bind running a wrapper called run-clipboard-speech has its own command: it is not ours, so it
+# stays byte-identical and our bind is appended separately.
+new_sandbox wrapperbind
+wfile="$SB/home/.config/hypr/bindings.lua"
+printf '%s\n' "o.bind(\"ALT + W\", \"Speak elsewhere\", \"$SB/bin/run-clipboard-speech speak\")" > "$wfile"
+wrapper_line="$(sed -n 1p "$wfile")"
+out="$(SB_TOKEN=sk_test run_install "$SB/bin" 2>&1)"; rc=$?
+eq   "wrapper bind install exits 0"             "$rc" "0"
+eq   "the wrapper bind is byte-identical"       "$(sed -n 1p "$wfile")" "$wrapper_line"
+has_ "our own bind was appended"                "$(bindings)" "'$SB/clipboard-speech' speak"
+eq   "only our appended bind uses the quoted form" "$(grep -cF "'$SB/clipboard-speech' speak" "$wfile")" "1"
+no_has "the wrapper is never reported bound"     "$out" "already bound to ALT + W"
+
+# ------------------------------------------------------------------ AK: a read-only bindings file
+# A write that cannot happen is a hard failure: no claim of success, and the file is left as it was.
+new_sandbox readonly
+rfile="$SB/home/.config/hypr/bindings.lua"
+chmod 444 "$rfile"
+before="$(sha256sum "$rfile" | cut -d' ' -f1)"
+out="$(SB_TOKEN=sk_test run_install "$SB/bin" 2>&1)"; rc=$?
+no_  "read-only bindings abort the run"        "$rc"
+has_ "the failure names the read-only file"    "$out" "not writable"
+no_has "nothing claims the binds were appended" "$out" "appended"
+eq   "read-only bindings are unchanged"        "$(sha256sum "$rfile" | cut -d' ' -f1)" "$before"
+eq   "no temp file beside the read-only file"   "$(temps_beside_bindings '.clipboard-speech.*')" "0"
+
+# ------------------------------------------------------------------ AL: hyprctl missing
+# The binds are on disk but nothing reloaded them: the manual reload must stay pending.
+new_sandbox nohyprctl
+rm -f "$SB/bin/hyprctl"
+out="$(SB_TOKEN=sk_test run_install "$SB/bin" 2>&1)"; rc=$?
+eq   "install without hyprctl exits 0"            "$rc" "0"
+has_ "install without hyprctl writes the speak bind" "$(bindings)" "'$SB/clipboard-speech' speak"
+has_ "install without hyprctl leaves the reload pending" "$out" \
+     "reload Hyprland from a Hyprland session: hyprctl reload"
+
 # ------------------------------------------------------------------ report
 printf '\n'
 if [ "$fails" -eq 0 ]; then
